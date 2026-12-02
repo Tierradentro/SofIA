@@ -71,6 +71,7 @@ import { WorldOfficeSinGlobalI621753000027000 } from './migrations/1753000027000
 import { BorradoresPedidoI671753000028000 } from './migrations/1753000028000-borradores-pedido-i67';
 import { ProductoFichaPendienteI711753000029000 } from './migrations/1753000029000-producto-ficha-pendiente-i71';
 import { BloqueoTemporalLoginI731753000030000 } from './migrations/1753000030000-bloqueo-temporal-login-i73';
+import { DevolucionClientesI811753000031000 } from './migrations/1753000031000-devolucion-clientes-i81';
 import { runInitialSeed } from './seeds/initial.seed';
 
 export function buildDataSourceOptions(): DataSourceOptions {
@@ -157,6 +158,7 @@ export function buildDataSourceOptions(): DataSourceOptions {
       BorradoresPedidoI671753000028000,
       ProductoFichaPendienteI711753000029000,
       BloqueoTemporalLoginI731753000030000,
+      DevolucionClientesI811753000031000,
     ],
     synchronize: false,
     logging: false,

@@ -132,4 +132,72 @@ describe('InboundMatcher', () => {
       expect(mWo.matchParcial('QWERTY0000', 'NADA QUE VER AQUI').producto).toBeNull();
     });
   });
+
+  describe('I81: cruce estricto por descripción (DMC de WO sin referencia)', () => {
+    const prodsDmc = [
+      prod({ id: 's1', codigo: 'PIST-001', descripcion: 'JGO PISTONES CHEVROLET AVEO SAIL 1.4 (STD) SULOY' }),
+      prod({ id: 's2', codigo: 'PIST-012', descripcion: 'JGO PISTONES MOTOR KIA PICANTO - SANTRO 1.1 (STD) SULOY' }),
+      prod({ id: 'p3', codigo: 'PAST-01', descripcion: 'PASTILLA FRENO DELANTERA BREMBO' }),
+      prod({ id: 'f1', codigo: 'FIL-100', descripcion: 'FILTRO ACEITE MOTOR 1.6 BOSCH' }),
+      prod({ id: 'f2', codigo: 'FIL-200', descripcion: 'FILTRO ACEITE MOTOR 1.6 MANN' }),
+    ] as Product[];
+    const mDmc = new InboundMatcher(prodsDmc, new Map());
+
+    it('coincidencia exacta normalizada (mayúsculas y espacios)', () => {
+      const r = mDmc.matchPorDescripcionEstricta(
+        'jgo  pistones chevrolet aveo sail 1.4 (std) suloy',
+      );
+      expect(r.producto?.id).toBe('s1');
+      expect(r.criterio).toBe('DESCRIPCION');
+    });
+
+    it('la variante «(0.50)» NO cruza con el producto «(STD)» de la misma familia', () => {
+      // Las familias de WO difieren solo en la medida: el parcial al 60%
+      // cruzaba al producto equivocado (todas las palabras significativas
+      // coinciden). Con números estrictos el ítem queda sin cruce.
+      expect(
+        mDmc.matchPorDescripcionEstricta(
+          'JGO PISTONES CHEVROLET AVEO SAIL 1.4 (0.50) SULOY',
+        ).producto,
+      ).toBeNull();
+    });
+
+    it('otra medida de la familia SANTRO tampoco cruza con la registrada', () => {
+      expect(
+        mDmc.matchPorDescripcionEstricta(
+          'JGO PISTONES MOTOR KIA PICANTO - SANTRO 1.1 (0.50) SULOY',
+        ).producto,
+      ).toBeNull();
+    });
+
+    it('mismo número pero otro modelo («ONIX 1.4» vs «AVEO SAIL 1.4») no cruza', () => {
+      // Los números coinciden («1 4») pero las palabras de cada descripción
+      // no contienen a las de la otra: sin cruce.
+      expect(
+        mDmc.matchPorDescripcionEstricta(
+          'JGO PISTONES CHEVROLET ONIX 1.4/JOY 1.4 (STD) SULOY',
+        ).producto,
+      ).toBeNull();
+    });
+
+    it('parcial único con todos los números presentes sí cruza', () => {
+      const r = mDmc.matchPorDescripcionEstricta(
+        'JGO PISTONES MOTOR KIA PICANTO SANTRO 1.1',
+      );
+      expect(r.producto?.id).toBe('s2');
+      expect(r.criterio).toBe('DESCRIPCION_PARCIAL');
+    });
+
+    it('empate entre dos productos de la misma familia no adivina', () => {
+      expect(
+        mDmc.matchPorDescripcionEstricta('FILTRO ACEITE MOTOR 1.6').producto,
+      ).toBeNull();
+    });
+
+    it('sin números en la descripción cruza por palabras (parcial clásico)', () => {
+      const r = mDmc.matchPorDescripcionEstricta('PASTILLA FRENO DELANTERA');
+      expect(r.producto?.id).toBe('p3');
+      expect(r.criterio).toBe('DESCRIPCION_PARCIAL');
+    });
+  });
 });

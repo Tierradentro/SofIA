@@ -18,6 +18,8 @@ import { InboundMatcher } from '../inbound/inbound-matcher';
 import { MovementsService } from '../movements/movements.service';
 import { MovementType } from '../../common/enums/movement-type.enum';
 import { AuditService } from '../audit/audit.service';
+import { OcrService } from '../ocr/ocr.service';
+import { OcrExtractedData } from '../ocr/ocr-field-parser';
 import { User } from '../users/entities/user.entity';
 import { DocumentsService, UploadedFilePayload, mimeImagenSegura } from '../documents/documents.service';
 import { resolverFacturaCaso, validarReingreso } from './pqrs-helpers';
@@ -63,6 +65,8 @@ export class PqrsService {
     private readonly movements: MovementsService,
     private readonly audit: AuditService,
     private readonly documents: DocumentsService,
+    // I81: OCR para la «Devolución de clientes» (DMC) de World Office
+    private readonly ocr: OcrService,
   ) {}
 
   /** Catálogo de motivos (G01–G40 Garantía, N01–N18 Garantía No Aplica). */
@@ -117,12 +121,34 @@ export class PqrsService {
     }
 
     if (factura?.trim()) {
+      // I81: con la factura se recupera toda la cadena — pedido, despachos
+      // y cajas. La comparación ignora espacios ("FEIR 10302" = "FEIR10302",
+      // formato en que WO imprime el número en la DMC).
+      const clave = factura.trim().toUpperCase().replace(/\s+/g, '');
       const rows: any[] = await this.dataSource.query(
         `SELECT id, numero, numero_factura AS "numeroFactura", cliente_id AS "clienteId", estado
-         FROM orders WHERE numero_factura = $1`,
-        [factura.trim()],
+         FROM orders WHERE REPLACE(UPPER(numero_factura), ' ', '') = $1`,
+        [clave],
       );
       resultado.pedidos.push(...rows);
+      if (rows.length) {
+        const ids = rows.map((r) => r.id);
+        const desp: any[] = await this.dataSource.query(
+          `SELECT DISTINCT d.id, d.numero, d.cliente_id AS "clienteId", d.estado
+           FROM dispatch_orders do2
+           JOIN dispatches d ON d.id = do2.dispatch_id
+           WHERE do2.order_id = ANY($1)`,
+          [ids],
+        );
+        resultado.despachos.push(...desp);
+        for (const d of desp) {
+          const cajas: any[] = await this.dataSource.query(
+            `SELECT box_id AS "boxId", dispatch_id AS "dispatchId", estado FROM boxes WHERE dispatch_id = $1`,
+            [d.id],
+          );
+          resultado.cajas.push(...cajas);
+        }
+      }
     }
 
     if (despacho?.trim()) {
@@ -145,6 +171,116 @@ export class PqrsService {
     resultado.despachos = [...new Map(resultado.despachos.map((d) => [d.id, d])).values()];
     resultado.cajas = [...new Map(resultado.cajas.map((c) => [c.boxId, c])).values()];
     return resultado;
+  }
+
+  // ------------------------------------------------------------------
+  // I81: ingreso con documento «Devolución de clientes» (DMC) de WO
+  // ------------------------------------------------------------------
+  /**
+   * Procesa la DMC generada por World Office: OCR → productos devueltos
+   * cruzados con el catálogo (por descripción estricta, la DMC no trae
+   * referencia), cliente por NIT/nombre y, con la factura aplicada, la
+   * cadena pedido → despachos → cajas (misma búsqueda del modo manual).
+   */
+  async procesarDocumentoWo(file: UploadedFilePayload, user: Usuario) {
+    if (!file) throw new BadRequestException('Archivo requerido');
+    const proc = await this.ocr.process(DocumentType.DEVOLUCION_CLIENTES, file, user);
+    const d = (proc.datosExtraidos ?? {}) as OcrExtractedData;
+
+    // Cruce de ítems contra el catálogo (todas las empresas)
+    const productos = await this.dataSource.getRepository(Product).find();
+    const barcodes = await this.dataSource.getRepository(ProductBarcode).find();
+    const map = new Map<string, string>();
+    for (const b of barcodes) map.set(b.barcode.trim().toUpperCase(), b.productId);
+    const matcher = new InboundMatcher(productos, map);
+    const empresas = new Map<string, string>();
+    const filasEmpresas: any[] = await this.dataSource.query(
+      `SELECT id, nombre FROM companies`,
+    );
+    for (const e of filasEmpresas) empresas.set(e.id, e.nombre);
+    const items = (d.items ?? []).map((i) => {
+      // La DMC no trae referencia: cruce por descripción estricta (las
+      // familias WO difieren solo en la medida — «(STD)», «(0.50)»…)
+      const m = matcher.matchPorDescripcionEstricta(i.descripcion);
+      return {
+        descripcion: i.descripcion,
+        cantidad: i.cantidad,
+        valorUnitario: i.valorUnitario ?? null,
+        valorTotal: i.valorTotal ?? null,
+        producto: m.producto
+          ? {
+              id: m.producto.id,
+              codigo: m.producto.codigo,
+              descripcion: m.producto.descripcion,
+              marca: m.producto.marca ?? null,
+              empresaNombre: empresas.get(m.producto.empresaId) ?? null,
+            }
+          : null,
+        criterio: m.criterio,
+      };
+    });
+
+    // Cliente: por NIT (con y sin dígito de verificación), luego por nombre
+    let cliente: { id: string; nombre: string; identificacion: string | null } | null = null;
+    const nitDigitos = (d.nit ?? '').replace(/\D/g, '');
+    if (nitDigitos.length >= 5) {
+      const nits = [nitDigitos];
+      if (nitDigitos.length > 5) nits.push(nitDigitos.slice(0, -1));
+      const rows: any[] = await this.dataSource.query(
+        `SELECT id, nombre, identificacion FROM clients
+         WHERE REGEXP_REPLACE(COALESCE(identificacion, ''), '[^0-9]', '', 'g') = ANY($1)`,
+        [nits],
+      );
+      cliente = rows[0] ?? null;
+    }
+    if (!cliente && d.cliente?.trim()) {
+      const nombre = d.cliente.trim();
+      const exactos: any[] = await this.dataSource.query(
+        `SELECT id, nombre, identificacion FROM clients WHERE UPPER(nombre) = UPPER($1)`,
+        [nombre],
+      );
+      if (exactos.length) {
+        cliente = exactos[0];
+      } else {
+        const parciales: any[] = await this.dataSource.query(
+          `SELECT id, nombre, identificacion FROM clients WHERE nombre ILIKE $1`,
+          [`%${nombre}%`],
+        );
+        if (parciales.length === 1) cliente = parciales[0];
+      }
+    }
+
+    // Con la factura aplicada se recupera pedido, despachos y cajas
+    const asociacion: BusquedaResultado = d.facturaAplicada
+      ? await this.buscar({ factura: d.facturaAplicada })
+      : { pedidos: [], despachos: [], cajas: [] };
+
+    await this.audit.log({
+      usuarioId: user.id,
+      usuarioUsername: user.username,
+      accion: 'PQRS_DOCUMENTO_WO',
+      tabla: TABLA,
+      registroId: proc.id,
+      valorNuevo: {
+        documento: d.numeroFactura ?? null,
+        factura: d.facturaAplicada ?? null,
+        items: items.length,
+        cruzados: items.filter((i) => i.producto).length,
+        clienteId: cliente?.id ?? null,
+      },
+    });
+
+    return {
+      ocrDocumentId: proc.id,
+      documento: d.numeroFactura ?? null,
+      factura: d.facturaAplicada ?? null,
+      fecha: d.fecha ?? null,
+      clienteTexto: d.cliente ?? null,
+      cliente,
+      total: d.total ?? null,
+      items,
+      asociacion,
+    };
   }
 
   // ------------------------------------------------------------------

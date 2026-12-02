@@ -28,6 +28,11 @@ const ALIAS_CABECERA: Record<string, string[]> = {
   // I71: empresa emisora de la factura de compra (para validar el ingreso)
   empresaFactura: ['issuer', 'seller', 'company', 'empresa', 'razon_social'],
   nitEmpresa: ['issuer_nit', 'seller_nit', 'company_nit', 'nit_empresa'],
+  // I81 (DMC): factura de venta a la que aplica la devolución
+  facturaAplicada: [
+    'applied_invoice', 'credit_invoice', 'devolucion_factura',
+    'abona_documento', 'factura_devuelta',
+  ],
 };
 
 const ALIAS_ITEM: Record<string, string[]> = {
@@ -81,6 +86,18 @@ function instruccionPorTipo(tipo: DocumentType): string {
         'Es una guía de transporte: lo esencial es numeroGuia, transportadora, ' +
         'destinatario (cliente) y dirección.'
       );
+    case DocumentType.DEVOLUCION_CLIENTES:
+      return (
+        'Es una «Devolución de clientes» de World Office (nota de devolución ' +
+        'de mercancía vendida): en numeroFactura va el folio propio del ' +
+        'documento (el número junto al título «DEVOLUCION DE CLIENTES»); en ' +
+        'facturaAplicada va la factura de venta que se devuelve («DEVOLUCION ' +
+        'FACTURA No …» / «ABONA A DOCUMENTO FV …»), sin espacios (ej. ' +
+        'FEIR10302). El nit es el del CLIENTE (línea del concepto), no el del ' +
+        'emisor. Los ítems NO tienen referencia: deja referencia en "" y pon ' +
+        'la descripción completa (une las líneas partidas); extrae cantidad, ' +
+        'unidad, valorUnitario y valorTotal de cada ítem.'
+      );
     default:
       return 'Extrae los campos que aparezcan; usa null en los que no apliquen.';
   }
@@ -123,7 +140,9 @@ export class OcrLlmStrategy {
       ` Responde ÚNICAMENTE con JSON válido, sin markdown, sin texto adicional, ` +
       `usando EXACTAMENTE estos nombres de campo (en español, con mayúsculas y minúsculas como se indican):\n` +
       `- Cabecera: numeroFactura, fecha (formato YYYY-MM-DD), proveedor, cliente, nit, telefono, ` +
-      `direccion, numeroGuia, transportadora, total (número), observaciones.\n` +
+      `direccion, numeroGuia, transportadora, total (número), observaciones` +
+      (tipo === DocumentType.DEVOLUCION_CLIENTES ? ', facturaAplicada' : '') +
+      `.\n` +
       `- items: lista de objetos con referencia, descripcion, cantidad (entero), unidad ("UND" por defecto), ` +
       `valorUnitario (número) y valorTotal (número).\n` +
       `Si un campo no aparece en el documento usa null. Ejemplo de forma: ${CAMPOS_JSON}.`;
@@ -141,7 +160,7 @@ export class OcrLlmStrategy {
       );
     }
 
-    const datos = this.parseJson(contenido);
+    const datos = this.parseJson(contenido, tipo);
     return { datos, textoCrudo: contenido, confianza: null };
   }
 
@@ -234,7 +253,7 @@ export class OcrLlmStrategy {
   }
 
   /** Parsea el JSON del LLM tolerando fences ```json y texto adicional. */
-  private parseJson(contenido: string): OcrExtractedData {
+  private parseJson(contenido: string, tipo?: DocumentType): OcrExtractedData {
     let limpio = contenido.trim();
     limpio = limpio.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
     const inicio = limpio.indexOf('{');
@@ -284,7 +303,8 @@ export class OcrLlmStrategy {
           valorTotal: numero(porAlias(i, ALIAS_ITEM.valorTotal)),
         };
       })
-      .filter((i) => i.referencia);
+      // I81: la DMC no tiene columna de referencia — se conservan los ítems
+      .filter((i) => i.referencia || tipo === DocumentType.DEVOLUCION_CLIENTES);
     if (items.length > 0 && itemsMapeados.length === 0) {
       this.logger.warn(
         `LLM devolvió ${items.length} ítems sin referencia reconocible: ${JSON.stringify(items[0]).slice(0, 200)}`,
@@ -302,6 +322,7 @@ export class OcrLlmStrategy {
       transportadora: texto(cab('transportadora')),
       empresaFactura: texto(cab('empresaFactura')),
       nitEmpresa: texto(cab('nitEmpresa')),
+      facturaAplicada: texto(cab('facturaAplicada')),
       total: numero(cab('total')),
       observaciones: texto(cab('observaciones')),
       items: itemsMapeados.map((i) => ({ ...i, cantidad: Math.trunc(i.cantidad) })),

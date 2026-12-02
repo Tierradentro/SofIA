@@ -33,6 +33,8 @@ interface DatosExtraidos {
   transportadora: string | null;
   total?: number | null;
   observaciones?: string | null;
+  /** I81 (DMC): factura de venta a la que aplica la devolución. */
+  facturaAplicada?: string | null;
   items: OcrItem[];
 }
 
@@ -53,6 +55,7 @@ const TIPOS = [
   'COTIZACION',
   'FACTURA_VENTA',
   'GUIA_TRANSPORTE',
+  'DEVOLUCION_CLIENTES',
 ] as const;
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
@@ -70,6 +73,7 @@ const ETIQUETAS: Record<string, string> = {
   transportadora: 'Transportadora',
   total: 'Total',
   observaciones: 'Observaciones',
+  facturaAplicada: 'Factura aplicada',
 };
 
 const CAMPOS_POR_TIPO: Record<string, string[]> = {
@@ -78,10 +82,12 @@ const CAMPOS_POR_TIPO: Record<string, string[]> = {
   COTIZACION: ['numeroFactura', 'fecha', 'cliente', 'nit', 'direccion', 'telefono'],
   FACTURA_VENTA: ['numeroFactura', 'fecha', 'cliente', 'nit', 'direccion', 'telefono', 'total', 'observaciones'],
   GUIA_TRANSPORTE: ['numeroGuia', 'fecha', 'transportadora', 'cliente', 'direccion'],
+  // I81: «Devolución de clientes» (WO) — incluye la factura aplicada
+  DEVOLUCION_CLIENTES: ['numeroFactura', 'facturaAplicada', 'fecha', 'cliente', 'nit', 'direccion', 'telefono', 'total', 'observaciones'],
 };
 
 /** Tipos cuyos ítems llevan valor unitario/total. */
-const TIPOS_CON_VALOR = ['ORDEN_PEDIDO', 'COTIZACION', 'FACTURA_VENTA'];
+const TIPOS_CON_VALOR = ['ORDEN_PEDIDO', 'COTIZACION', 'FACTURA_VENTA', 'DEVOLUCION_CLIENTES'];
 
 const CAMPOS_CABECERA: { clave: keyof Omit<DatosExtraidos, 'items'>; etiqueta: string }[] = [
   { clave: 'numeroFactura', etiqueta: 'N° Factura / Documento' },

@@ -31,6 +31,8 @@ interface Caso {
   factura: string | null;
   facturaManual: boolean;
   facturaObservacion: string | null;
+  /** I81: documento WO asociado al caso («DMC 857»). */
+  documento?: string | null;
   motivoCodigo: string;
   motivo?: Motivo | null;
   detalle: string | null;
@@ -61,6 +63,32 @@ interface Busqueda {
   pedidos: { id: string; numero: string; numeroFactura: string | null }[];
   despachos: { id: string; numero: string; estado: string }[];
   cajas: { boxId: string; dispatchId: string; estado: string }[];
+}
+
+/** I81: resultado del procesamiento de la «Devolución de clientes» (DMC) de WO. */
+interface DocWo {
+  ocrDocumentId: string;
+  documento: string | null;
+  factura: string | null;
+  fecha: string | null;
+  clienteTexto: string | null;
+  cliente: { id: string; nombre: string; identificacion: string | null } | null;
+  total: number | null;
+  items: {
+    descripcion: string | null;
+    cantidad: number;
+    valorUnitario: number | null;
+    valorTotal: number | null;
+    producto: {
+      id: string;
+      codigo: string;
+      descripcion: string;
+      marca: string | null;
+      empresaNombre: string | null;
+    } | null;
+    criterio: string | null;
+  }[];
+  asociacion: Busqueda;
 }
 
 const ESTADOS: Record<Caso['estado'], string> = {
@@ -113,6 +141,11 @@ export default function DevolucionesPage() {
   const [orderIdSel, setOrderIdSel] = useState('');
   const [dispatchIdSel, setDispatchIdSel] = useState('');
   const [boxIdSel, setBoxIdSel] = useState('');
+  // I81: ingreso con el documento «Devolución de clientes» (DMC) de WO
+  const [archivoWo, setArchivoWo] = useState<File | null>(null);
+  const [procesandoWo, setProcesandoWo] = useState(false);
+  const [docWo, setDocWo] = useState<DocWo | null>(null);
+  const [documentoWo, setDocumentoWo] = useState('');
 
   // Soportes
   const [archivoSoporte, setArchivoSoporte] = useState<File | null>(null);
@@ -238,6 +271,68 @@ export default function DevolucionesPage() {
     } else setError(mensajeError(body, 'Búsqueda fallida'));
   }
 
+  /**
+   * I81: procesa la «Devolución de clientes» (DMC) de World Office. El
+   * documento trae la factura aplicada; con ella el backend recupera pedido,
+   * despacho y cajas (igual que la búsqueda manual por factura).
+   */
+  async function procesarWo() {
+    limpiarAvisos();
+    if (!archivoWo) return setError('Seleccione el documento WO (PDF o imagen)');
+    setProcesandoWo(true);
+    setDocWo(null);
+    try {
+      const ses = obtenerSesion();
+      const form = new FormData();
+      form.append('file', archivoWo);
+      const res = await fetch(`${API_BASE}/pqrs/documento-wo`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ses?.token}` },
+        body: form,
+      });
+      const body = await res.json().catch(() => null);
+      if (res.status === 201 && body) {
+        const doc = body as DocWo;
+        setDocWo(doc);
+        setDocumentoWo(doc.documento ? `DMC ${doc.documento}` : '');
+        setBusqueda(doc.asociacion);
+        // Preselecciona la primera coincidencia de la factura aplicada
+        setOrderIdSel(doc.asociacion.pedidos[0]?.id ?? '');
+        setDispatchIdSel(doc.asociacion.despachos[0]?.id ?? '');
+        setBoxIdSel(doc.asociacion.cajas[0]?.boxId ?? '');
+        if (doc.cliente) setClienteId(doc.cliente.id);
+        if (doc.factura) setFactura(doc.factura);
+        const cruzados = doc.items.filter((i) => i.producto).length;
+        setMensaje(
+          `Documento procesado: ${doc.items.length} productos devueltos ` +
+            `(${cruzados} cruzados con el catálogo). ` +
+            (doc.asociacion.pedidos.length
+              ? `Factura ${doc.factura}: pedido, despacho y caja recuperados.`
+              : 'Sin pedido asociado a la factura: puede buscarla manual.'),
+        );
+      } else {
+        setError(mensajeError(body, 'No se pudo procesar el documento WO'));
+      }
+    } finally {
+      setProcesandoWo(false);
+    }
+  }
+
+  /** I81: crea el caso de un ítem del documento con los datos ya cruzados. */
+  function usarEnCaso(item: DocWo['items'][number]) {
+    if (!docWo || !item.producto) return;
+    setMostrarCrear(true);
+    if (docWo.cliente) setClienteId(docWo.cliente.id);
+    setCodigo(item.producto.codigo);
+    setCantidad(String(item.cantidad));
+    if (docWo.factura) setFactura(docWo.factura);
+    setBusqueda(docWo.asociacion);
+    setOrderIdSel(docWo.asociacion.pedidos[0]?.id ?? '');
+    setDispatchIdSel(docWo.asociacion.despachos[0]?.id ?? '');
+    setBoxIdSel(docWo.asociacion.cajas[0]?.boxId ?? '');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   async function crear() {
     limpiarAvisos();
     const { status, body } = await api<any>('/pqrs', {
@@ -254,6 +349,7 @@ export default function DevolucionesPage() {
         factura: factura || undefined,
         facturaObservacion: facturaObservacion || undefined,
         notas: notas || undefined,
+        documento: documentoWo || undefined,
         orderId: orderIdSel || undefined,
         dispatchId: dispatchIdSel || undefined,
         boxId: boxIdSel || undefined,
@@ -270,6 +366,7 @@ export default function DevolucionesPage() {
       setOrderIdSel('');
       setDispatchIdSel('');
       setBoxIdSel('');
+      setDocumentoWo('');
       cargarLista();
       cargarDetalle(body.id);
     } else setError(mensajeError(body, 'No se pudo crear el caso'));
@@ -348,6 +445,7 @@ export default function DevolucionesPage() {
             <p><b>Cantidad:</b> {caso.cantidad} · <b>Reingresada:</b> {caso.cantidadReingresada}</p>
             <p><b>Factura:</b> {caso.factura ? `${caso.factura}${caso.facturaManual ? ' (manual)' : ''}` : '—'}</p>
             <p><b>Comercial:</b> {caso.comercial?.nombre ?? '—'}</p>
+            {caso.documento && <p><b>Documento:</b> {caso.documento}</p>}
             {caso.facturaObservacion && <p className="sm:col-span-2"><b>Observación factura:</b> {caso.facturaObservacion}</p>}
             <p className="sm:col-span-2"><b>Descripción:</b> {caso.descripcionCaso}</p>
             {caso.detalle && <p className="sm:col-span-2"><b>Detalle:</b> {caso.detalle}</p>}
@@ -577,6 +675,114 @@ export default function DevolucionesPage() {
       {mensaje && <p className="mb-3 rounded bg-green-100 p-2 text-sm text-green-800">{mensaje}</p>}
       {error && <p className="mb-3 rounded bg-red-100 p-2 text-sm text-red-800">{error}</p>}
 
+      {/* I81: ingreso de la mercancía devuelta con el documento WO */}
+      {esOperador && (
+        <section className="mb-4 rounded-lg bg-white p-4 shadow text-sm">
+          <h2 className="mb-1 font-semibold">Ingresar con documento WO — Devolución de clientes</h2>
+          <p className="mb-2 text-slate-500">
+            Cargue la «Devolución de clientes» generada por World Office (PDF o imagen): se muestran los
+            productos devueltos y, con el número de factura del documento, se recuperan el pedido, el
+            despacho y la caja. También puede escribir la factura a mano en «Buscar asociación» del formulario.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="file"
+              accept="application/pdf,image/*"
+              onChange={(e) => setArchivoWo(e.target.files?.[0] ?? null)}
+              className="text-xs"
+            />
+            <button
+              onClick={procesarWo}
+              disabled={procesandoWo}
+              className="rounded bg-sofia-600 px-3 py-1 text-white disabled:opacity-50"
+            >
+              {procesandoWo ? 'Procesando…' : 'Procesar documento'}
+            </button>
+          </div>
+
+          {docWo && (
+            <div className="mt-3 rounded border p-3">
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                <p><b>Documento:</b> {docWo.documento ? `DMC ${docWo.documento}` : '—'}</p>
+                <p><b>Factura aplicada:</b> {docWo.factura ?? '—'}</p>
+                <p><b>Fecha:</b> {docWo.fecha ?? '—'}</p>
+                <p><b>Total:</b> {docWo.total != null ? docWo.total.toLocaleString('es-CO') : '—'}</p>
+                <p className="sm:col-span-2">
+                  <b>Cliente:</b> {docWo.clienteTexto ?? '—'}{' '}
+                  {docWo.cliente ? (
+                    <span className="ml-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
+                      Cruzado: {docWo.cliente.nombre}
+                    </span>
+                  ) : (
+                    <span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700">
+                      Sin cruce en el catálogo de clientes
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              {docWo.asociacion.pedidos.length > 0 ? (
+                <p className="mt-2 rounded bg-green-50 p-2 text-green-800">
+                  Con la factura {docWo.factura}: pedido {docWo.asociacion.pedidos[0].numero}
+                  {docWo.asociacion.despachos[0] ? ` · despacho ${docWo.asociacion.despachos[0].numero}` : ''}
+                  {docWo.asociacion.cajas.length
+                    ? ` · cajas ${docWo.asociacion.cajas.map((c) => c.boxId).join(', ')}`
+                    : ''}
+                </p>
+              ) : (
+                <p className="mt-2 rounded bg-amber-50 p-2 text-amber-800">
+                  No se encontró pedido para la factura {docWo.factura ?? '—'}: verifique el número o
+                  regístrela de forma manual en el caso.
+                </p>
+              )}
+
+              <p className="mt-3 mb-1 font-medium">Productos devueltos ({docWo.items.length})</p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-left text-slate-500">
+                      <th className="py-1">Descripción</th>
+                      <th>Cant.</th>
+                      <th>V. unitario</th>
+                      <th>Producto en SofIA</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {docWo.items.map((i, idx) => (
+                      <tr key={idx} className="border-b last:border-0">
+                        <td className="py-1 pr-2">{i.descripcion}</td>
+                        <td>{i.cantidad}</td>
+                        <td>{i.valorUnitario != null ? i.valorUnitario.toLocaleString('es-CO') : '—'}</td>
+                        <td>
+                          {i.producto ? (
+                            <span>
+                              {i.producto.codigo}
+                              {i.producto.empresaNombre ? ` · ${i.producto.empresaNombre}` : ''}
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">
+                              Sin cruce
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          {i.producto && (
+                            <button onClick={() => usarEnCaso(i)} className="text-sofia-700 hover:underline">
+                              Crear caso
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {mostrarCrear && (
         <section className="mb-4 rounded-lg bg-white p-4 shadow text-sm">
           <h2 className="mb-3 font-semibold">Crear caso de devolución</h2>
@@ -618,7 +824,7 @@ export default function DevolucionesPage() {
               <select value={tipoBusqueda} onChange={(e) => setTipoBusqueda(e.target.value as any)} className="rounded border px-2 py-1">
                 <option value="codigo">Por producto</option>
                 <option value="boxId">Por caja</option>
-                <option value="factura">Por factura</option>
+                <option value="factura">Por factura (recupera pedido, despacho y cajas)</option>
                 <option value="despacho">Por despacho</option>
               </select>
               <input value={terminoBusqueda} onChange={(e) => setTerminoBusqueda(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && buscar()} placeholder="Término…" className="flex-1 rounded border px-2 py-1" />

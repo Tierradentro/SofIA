@@ -69,6 +69,22 @@ export class PqrsController {
     return this.pqrs.create(dto, user);
   }
 
+  /**
+   * I81: ingreso de mercancía devuelta con el documento «Devolución de
+   * clientes» (DMC) generado por World Office. Extrae los productos
+   * devueltos, el cliente y la factura aplicada; con la factura recupera
+   * pedido, despacho y cajas para asociar el caso.
+   */
+  @Post('documento-wo')
+  @Roles(Role.OPERADOR, Role.GENERADOR, Role.ADMINISTRADOR)
+  @UseInterceptors(FileInterceptor('file'))
+  documentoWo(
+    @UploadedFile() file: UploadedFilePayload,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.pqrs.procesarDocumentoWo(file, user);
+  }
+
   /** HU-046: adjuntar soporte fotográfico con observación. */
   @Post(':id/soportes')
   @Roles(Role.OPERADOR, Role.ADMINISTRADOR)

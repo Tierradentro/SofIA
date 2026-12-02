@@ -29,6 +29,8 @@ const TIPOS_PROCESABLES = [
   DocumentType.COTIZACION,
   DocumentType.FACTURA_VENTA,
   DocumentType.GUIA_TRANSPORTE,
+  // I81: devolución de clientes (DMC) generada por World Office
+  DocumentType.DEVOLUCION_CLIENTES,
 ];
 
 /**

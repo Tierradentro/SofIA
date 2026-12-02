@@ -70,6 +70,43 @@ export class InboundMatcher {
     return { producto: null, criterio: null };
   }
 
+  /**
+   * I81 (devoluciones WO): cruce por descripción ESTRICTO para la DMC, que no
+   * trae referencia. Las familias de productos de WO difieren solo en la
+   * medida ("… (STD)", "… (0.50)", "… 1.4") o en el modelo ("AVEO SAIL" vs
+   * "ONIX/JOY"), así que el parcial al 60% cruza al producto equivocado.
+   * Reglas (siempre coincidencia ÚNICA — nunca se adivina):
+   *  1. Exacta normalizada (igual que matchPorDescripcion).
+   *  2. Parcial: los números aislados deben coincidir en AMBOS sentidos
+   *     ("1 4", "0 50"; los tokens con letras pegadas — "16V" — cuentan como
+   *     palabra) y las palabras significativas de una descripción deben
+   *     contener a las de la otra. Si queda más de un candidato, sin cruce.
+   */
+  matchPorDescripcionEstricta(descripcion: string | null | undefined): MatchResult {
+    const exacto = this.matchPorDescripcion(descripcion);
+    if (exacto.producto) return exacto;
+    const objetivo = normalizarDescripcion(descripcion);
+    if (!objetivo) return { producto: null, criterio: null };
+    const numerosDoc = tokensNumericos(objetivo);
+    const palabrasDoc = palabrasDe(objetivo);
+    const paddedDoc = ` ${objetivo} `;
+    const candidatos = this.productos.filter((p) => {
+      const normProd = normalizarDescripcion(p.descripcion);
+      const paddedProd = ` ${normProd} `;
+      const numerosProd = tokensNumericos(normProd);
+      if (!numerosDoc.every((n) => paddedProd.includes(` ${n} `))) return false;
+      if (!numerosProd.every((n) => paddedDoc.includes(` ${n} `))) return false;
+      const palabrasProd = palabrasDe(p.descripcion);
+      const docEnProd = [...palabrasDoc].every((w) => palabrasProd.has(w));
+      const prodEnDoc = [...palabrasProd].every((w) => palabrasDoc.has(w));
+      return docEnProd || prodEnDoc;
+    });
+    if (candidatos.length === 1) {
+      return { producto: candidatos[0], criterio: 'DESCRIPCION_PARCIAL' };
+    }
+    return { producto: null, criterio: null };
+  }
+
   /** I39: ¿ya existe un producto con este código en la empresa? */
   existeCodigo(codigo: string): boolean {
     const ref = codigo.trim().toUpperCase();
@@ -162,6 +199,20 @@ function normalizarCodigo(s: string | null | undefined): string {
     .replace(/[̀-ͯ]/g, '')
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '');
+}
+
+/**
+ * I81: tokens numéricos aislados de una descripción normalizada — "1 4",
+ * "0 50", "724". Los números pegados a letras ("16V", "I25") no aplican:
+ * esos se evalúan como palabra. Pares de números vecinos se agrupan
+ * ("1.4" → "1 4").
+ */
+function tokensNumericos(normalizada: string): string[] {
+  const tokens: string[] = [];
+  for (const m of normalizada.matchAll(/(?:^| )(\d+(?: \d+)?)(?= |$)/g)) {
+    tokens.push(m[1]);
+  }
+  return tokens;
 }
 
 /**

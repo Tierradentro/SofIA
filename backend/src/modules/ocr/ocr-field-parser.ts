@@ -34,6 +34,12 @@ export interface OcrExtractedData {
    */
   empresaFactura: string | null;
   nitEmpresa: string | null;
+  /**
+   * I81 (devolución de clientes WO): factura de venta a la que aplica la
+   * devolución ("DEVOLUCION FACTURA No FEIR 10302" / "ABONA A DOCUMENTO FV
+   * FEIR 10302"), normalizada como orders.numero_factura (sin espacios).
+   */
+  facturaAplicada: string | null;
   items: OcrItem[];
   /** QA Func. 2.5: totales del documento cuando aparecen. */
   total?: number | null;
@@ -92,6 +98,16 @@ export const OCR_CAMPOS_POR_TIPO: Record<
   [DocumentType.LOGO]: { cabecera: [], itemFields: [] },
   // I41: la foto del producto no pasa por OCR
   [DocumentType.FOTO_PRODUCTO]: { cabecera: [], itemFields: [] },
+  // I81: «Devolución de clientes» (WO) — ítems sin referencia, con valores
+  [DocumentType.DEVOLUCION_CLIENTES]: {
+    cabecera: [
+      'numeroFactura', 'fecha', 'cliente', 'nit', 'direccion',
+      'telefono', 'total', 'observaciones',
+    ],
+    itemFields: [
+      'descripcion', 'cantidad', 'unidad', 'valorUnitario', 'valorTotal',
+    ],
+  },
 };
 
 /** Tipos cuyos ítems llevan valor/precio. */
@@ -99,6 +115,8 @@ const TIPOS_CON_VALOR: DocumentType[] = [
   DocumentType.ORDEN_PEDIDO,
   DocumentType.COTIZACION,
   DocumentType.FACTURA_VENTA,
+  // I81: la DMC trae valor unitario, IVA% y total por ítem
+  DocumentType.DEVOLUCION_CLIENTES,
 ];
 
 const UNIDADES = ['UND', 'UN', 'UNIDAD', 'PCS', 'PZA', 'CAJA', 'CJ', 'PAR', 'JGO', 'KIT', 'LT', 'KG'];
@@ -234,6 +252,7 @@ function empty(): OcrExtractedData {
     transportadora: null,
     empresaFactura: null,
     nitEmpresa: null,
+    facturaAplicada: null,
     items: [],
     total: null,
     observaciones: null,
@@ -303,7 +322,12 @@ export class OcrFieldParser {
         const m = /^([0-9][0-9+()\- ]{6,18})/.exec(cols[0] ?? '');
         if (m) data.telefono = m[1].trim();
       }
-      this.parseCabecera(linea, data, esquema.cabecera);
+      // I81: la DMC de WO tiene folio propio y «factura aplicada» — se
+      // extraen antes de la cabecera genérica
+      if (tipo === DocumentType.DEVOLUCION_CLIENTES) {
+        this.parseLineaDevolucionClientes(linea, data);
+      }
+      this.parseCabecera(linea, data, esquema.cabecera, tipo);
       const item = this.parseLineaItem(linea, conValor);
       if (item) {
         data.items.push(item);
@@ -355,7 +379,14 @@ export class OcrFieldParser {
     // I74: la continuación puede arrancar con un número corto seguido de
     // texto — "16 VAL SCHADEK" (segunda línea de "…MEGANE 1.6 / 16 VAL…")
     const iniciaConNumeroCorto = /^\d{1,2}\s+[A-ZÁÉÍÓÚÑ]{2,}/.test(l);
-    if (!/^[A-ZÁÉÍÓÚÑ(]/i.test(l) && !iniciaConAnio && !iniciaConNumeroCorto)
+    // I81 (DMC): también con número pegado a letras — "16V SULOY"
+    const iniciaConDigitoLetra = /^\d{1,3}[A-ZÁÉÍÓÚÑ]{1,4}\s+[A-ZÁÉÍÓÚÑ(]/.test(l);
+    if (
+      !/^[A-ZÁÉÍÓÚÑ(]/i.test(l) &&
+      !iniciaConAnio &&
+      !iniciaConNumeroCorto &&
+      !iniciaConDigitoLetra
+    )
       return false;
     if (/\d{1,3}[.,]\d{3}/.test(l)) return false; // valores de miles
     if (!iniciaConAnio && /\d{3,}/.test(l)) return false; // CUFE, teléfonos, cuentas
@@ -365,10 +396,38 @@ export class OcrFieldParser {
 
   // ---------------------------------------------------------------
 
+  /**
+   * I81: líneas propias de la «Devolución de clientes» de World Office.
+   *  - Folio propio del documento: "… DEVOLUCION DE CLIENTES   857".
+   *  - Factura de venta aplicada: "DEVOLUCION FACTURA No FEIR 10302" o
+   *    "ABONA A DOCUMENTO  FV FEIR 10302" (normalizada, sin espacios).
+   *  - NIT del CLIENTE: viene en la línea del concepto ("NIT 901650443 6
+   *    DEVOLUCION FACTURA…") — el primer NIT del documento es el del emisor.
+   */
+  private parseLineaDevolucionClientes(linea: string, data: OcrExtractedData) {
+    if (!data.numeroFactura) {
+      const folio = /devoluci[oó]n\s+de\s+clientes\s+(\d{1,7})\b/i.exec(linea);
+      if (folio) data.numeroFactura = folio[1];
+    }
+    if (!data.facturaAplicada) {
+      const porConcepto =
+        /devoluci[oó]n\s+factura\s*(?:n[°o.]?\s*)?\.?\s*([A-Z]{1,6}\s*[- ]\s*\d{2,})/i.exec(linea);
+      const abona =
+        /abona\s+a\s+documento\s*(?:fv\s*)?([A-Z]{1,6}\s*[- ]\s*\d{2,})/i.exec(linea);
+      const bruto = porConcepto?.[1] ?? abona?.[1];
+      if (bruto) data.facturaAplicada = normalizarFolio(bruto);
+    }
+    if (!data.nit && /devoluci[oó]n\s+factura|abona\s+a\s+documento/i.test(linea)) {
+      const nit = /NIT\s*[:.-]?\s*([0-9][0-9.\- ]{4,19})/i.exec(linea);
+      if (nit) data.nit = nit[1].trim().replace(/\s+/g, '');
+    }
+  }
+
   private parseCabecera(
     linea: string,
     data: OcrExtractedData,
     cabecera: string[],
+    tipo?: DocumentType,
   ) {
     const l = linea;
     const aplica = (campo: string) => cabecera.includes(campo);
@@ -486,7 +545,9 @@ export class OcrFieldParser {
       if (v) data.cliente = v;
     }
     // QA Func. 2.5: NIT/identificación y teléfono (ventas)
-    if (!data.nit && aplica('nit')) {
+    // I81: en la DMC el NIT lo extrae parseLineaDevolucionClientes (el
+    // primero del documento es el del EMISOR, no el del cliente)
+    if (!data.nit && aplica('nit') && tipo !== DocumentType.DEVOLUCION_CLIENTES) {
       const v =
         campo(/(?:N\.?I\.?T\.?|identificaci[oó]n|c[ée]dula|c\.?c\.?)\s*[:.-]?\s*([0-9][0-9.\-]{4,19})/i) ??
         campo(/^\s*NIT\s{2,}([0-9][0-9.\- ]{4,19})/i);
@@ -794,15 +855,16 @@ export class OcrFieldParser {
    * genera una provisional para corrección.
    */
   private parseLineaSinRef(linea: string): OcrItem | null {
+    // I81: la DMC trae la cantidad con decimales ("1,00 Und.")
     const m =
-      /^(.+?)\s+(\d{1,6})\s*(UNIDAD(?:ES)?|UND|UN|PCS|PZA|CAJA|CJ|PAR|JGO|KIT|LT|KG)\.?(?=\s|$)(.*)$/i.exec(
+      /^(.+?)\s+(\d{1,6}(?:[.,]\d{1,2})?)\s*(UNIDAD(?:ES)?|UND|UN|PCS|PZA|CAJA|CJ|PAR|JGO|KIT|LT|KG)\.?(?=\s|$)(.*)$/i.exec(
         linea,
       );
     if (!m) return null;
     const descripcion = m[1].trim();
     // La descripción debe ser texto real (varias letras), no cifras sueltas
     if (descripcion.length < 4 || !/[A-ZÁÉÍÓÚÑ]{3,}/i.test(descripcion)) return null;
-    const cantidad = Math.round(Number(m[2]));
+    const cantidad = Math.round(Number(m[2].replace(',', '.')));
     if (!Number.isFinite(cantidad) || cantidad <= 0) return null;
     const unidadRaw = m[3].toUpperCase();
     const unidad = ['UN', 'UND', 'UNIDAD', 'UNIDADES'].includes(unidadRaw)

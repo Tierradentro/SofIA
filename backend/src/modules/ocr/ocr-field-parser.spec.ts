@@ -597,4 +597,62 @@ describe('OcrFieldParser', () => {
     // La dirección quedó como dato de cabecera, no como producto
     expect(r.direccion).toContain('RUA JOAO THOMAZ');
   });
+
+  it('I81: devolución de clientes de WO (DMC 857, ítems sin referencia)', () => {
+    // Texto tal como lo devuelve `pdftotext -layout` de la DMC real. La DMC
+    // no tiene columna de referencia y la cantidad viene con decimales
+    // ("1,00 Und."); el primer NIT del documento es el del EMISOR y el del
+    // cliente va en la línea del concepto, junto a la factura aplicada.
+    const texto = readFileSync(
+      join(__dirname, '../../../test/fixtures/devolucion-clientes-dmc857.txt'),
+      'utf8',
+    );
+    const r = parser.parse(texto, DocumentType.DEVOLUCION_CLIENTES);
+    // Cabecera: folio propio de la DMC y factura de venta aplicada
+    expect(r.numeroFactura).toBe('857');
+    expect(r.facturaAplicada).toBe('FEIR10302');
+    expect(r.cliente).toBe('RECAM PARTES S.A.S');
+    // El NIT es el del cliente (con DV), NO el del emisor (900349362)
+    expect(r.nit).toBe('9016504436');
+    expect(r.fecha).toBe('2026-11-25'); // "miércoles, 25 de noviembre de 2026"
+    expect(r.total).toBe(6060432);
+    // Los 13 ítems, sin referencia y con valores
+    expect(r.items).toHaveLength(13);
+    expect(r.items.every((i) => i.referencia === '')).toBe(true);
+    expect(r.items[0]).toEqual({
+      referencia: '',
+      descripcion: 'JGO PISTONES CHEVROLET AVEO SAIL 1.4 (STD) SULOY',
+      cantidad: 1,
+      unidad: 'UND',
+      valorUnitario: 142000,
+      valorTotal: 142000,
+    });
+    // Descripciones partidas se reconstruyen con la línea siguiente
+    expect(r.items[1].descripcion).toBe(
+      'JGO PISTONES HYUNDAI I25 KIA CERATO FORTE (STD) SULOY',
+    );
+    expect(r.items[7].descripcion).toBe(
+      'JGO PISTONES S/ANILLOS HYUNDAI GRAN I10 KIA PICANTO 1.2 (STD) SULOY',
+    );
+    // … incluso cuando la continuación arranca con número y letra ("16V SULOY")
+    expect(r.items[9].descripcion).toBe(
+      'JGO PISTONES (STD) CHEVROLET TRACKER MOTOR 1.8 16V SULOY',
+    );
+    // Cantidades con decimales ("15,00" → 15) y totales en miles
+    expect(r.items[11]).toMatchObject({
+      descripcion: 'JGO PISTONES MOTOR KIA PICANTO - SANTRO 1.1 (STD) SULOY',
+      cantidad: 15,
+      valorUnitario: 155000,
+      valorTotal: 2325000,
+    });
+    expect(r.items[6]).toMatchObject({ cantidad: 8, valorTotal: 952000 });
+    // Los rótulos del pie (SUBTOTAL/IVA/RETES/TOTAL) no salen como ítems
+    expect(
+      r.items.some((i) =>
+        /SUBTOTAL|DESCUENTO|RETE|IVA|TOTAL DOCUMENTO|CUDE/i.test(
+          i.descripcion ?? '',
+        ),
+      ),
+    ).toBe(false);
+  });
 });

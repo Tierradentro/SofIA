@@ -13,6 +13,8 @@ export enum DocumentType {
   LOGO = 'LOGO',
   /** I41: foto del producto (reemplazable; se puede eliminar). */
   FOTO_PRODUCTO = 'FOTO_PRODUCTO',
+  /** I81: «Devolución de clientes» (DMC) generada por World Office. */
+  DEVOLUCION_CLIENTES = 'DEVOLUCION_CLIENTES',
 }
 
 /** Tipos que no pueden eliminarse una vez almacenados (permanentes). */
@@ -21,4 +23,6 @@ export const PERMANENT_DOCUMENT_TYPES = [
   DocumentType.FACTURA_VENTA,
   DocumentType.SOPORTE_PQRS,
   DocumentType.LOGO,
+  // I81: la DMC es soporte del caso PQRS (no se puede eliminar)
+  DocumentType.DEVOLUCION_CLIENTES,
 ];

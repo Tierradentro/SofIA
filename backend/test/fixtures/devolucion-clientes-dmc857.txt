@@ -1,0 +1,45 @@
+IMPORT - REPUESTOS EL ESCARABAJO S A S                                                               DEVOLUCION DE CLIENTES                                        857
+Nit       900349362
+CLIENTE RECAM PARTES S.A.S                                                                       POR CONCEPTO DE
+NIT       901650443 6                                                                            DEVOLUCION FACTURA No FEIR 10302
+DIRECCION             CIUDAD                           TELEFONO
+CL 19 16 22           Cali                             3108490464                                ABONA A DOCUMENTO                        FV FEIR 10302
+      FECHA DOCUMENTO                                   FECHA VENCIMIENTO                                  VENDEDOR                                        FORMA DE PAGO
+miércoles, 25 de noviembre de 2026                          26-nov-26                            ORLANDO LAGOS SUAREZ                                     Credito 30 DIAS
+                               Descripción                                       Cantidad U Medida                Valor Unitario             IVA                  Total
+JGO PISTONES CHEVROLET AVEO SAIL 1.4 (STD) SULOY                                        1,00      Und.                        142.000        19%                          142.000
+JGO PISTONES HYUNDAI I25 KIA CERATO FORTE (STD)                                         1,00      Und.                        145.000        19%                          145.000
+SULOY
+JGO PISTONES CHEVROLET AVEO OPTRA 1.6 (0.50)                                            3,00      Und.                        146.000        19%                          438.000
+SULOY
+JGO PISTONES CHEVROLET ONIX 1.4/JOY 1.4 (STD)                                           1,00      Und.                        158.000        19%                          158.000
+SULOY
+JGO PISTONES CHEVROLET ONIX 1.4/JOY 1.4 (050)                                           1,00      Und.                        158.000        19%                          158.000
+SULOY
+JGO PISTONES CHEVROLET AVEO SAIL 1.4 (0.50) SULOY                                       3,00      Und.                        142.000        19%                          426.000
+JGO PISTONES CHEVROLET SPARK 724 (0.50) SULOY                                           8,00      Und.                        119.000        19%                          952.000
+JGO PISTONES S/ANILLOS HYUNDAI GRAN I10 KIA                                             4,00      Und.                        153.000        19%                          612.000
+PICANTO 1.2 (STD) SULOY
+JGO PISTONES CHEVROLET SPARK 724 (0.75) SULOY                                           2,00      Und.                        119.000        19%                          238.000
+JGO PISTONES (STD) CHEVROLET TRACKER MOTOR 1.8                                          1,00      Und.                        158.000        19%                          158.000
+16V SULOY
+JGO PISTONES (0,50) CHEVROLET TRACKER MOTOR 1.8                                         1,00      Und.                        158.000        19%                          158.000
+16V SULOY
+JGO PISTONES MOTOR KIA PICANTO - SANTRO 1.1 (STD)                                      15,00      Und.                        155.000        19%                     2.325.000
+SULOY
+JGO PISTONES CHEVROLET AVEO OPTRA 1.4 (0.50)                                            3,00      Und.                        152.000        19%                          456.000
+SULOY
+
+
+
+
+Valor en Letras                                                     SUBTOTAL                                                                                         6.366.000
+SEIS MILLONES SESENTA MIL CUATROCIENTOS TREINTA Y DOS PESOS         DESCUENTO                                                                                        1.273.200
+M/CTE                                                               IVA                                                                                                967.632
+                                                                    RETEFUENTE                                                                                         127.320
+                                                                    RETEIVA                                                                                                  0
+                                                                    RETEICA                                                                                                  0
+Firma Responsable________________ Recibido Por_____________________ TOTAL DOCUMENTO                                                                                  6.060.432
+ Fabricante y Proveedor Tecnológico: World Office Colombia SAS NIT 900534356-3 Software: World Office (wo_2)
+ CUDE: 6cf31a84a69710fa02259e70b48d4f682af90804d5d391d4942d6d494f333b2dab0f813ac4f13ad94548421c32ea5261 --Fecha y Hora de Expedición : 25/11/2026 6:21:23 p. m.
+
