@@ -38,6 +38,7 @@ import { DispatchCounter, BoxCounter } from '../modules/dispatches/entities/disp
 import { DispatchesI81753000007000 } from './migrations/1753000007000-dispatches-i8';
 import { PqrsCase } from '../modules/pqrs/entities/pqrs-case.entity';
 import { PqrsSupport } from '../modules/pqrs/entities/pqrs-support.entity';
+import { PqrsCaseItem } from '../modules/pqrs/entities/pqrs-case-item.entity';
 import { PqrsI91753000008000 } from './migrations/1753000008000-pqrs-i9';
 import { StockCount } from '../modules/inventories/entities/stock-count.entity';
 import { StockCountItem } from '../modules/inventories/entities/stock-count-item.entity';
@@ -72,6 +73,7 @@ import { BorradoresPedidoI671753000028000 } from './migrations/1753000028000-bor
 import { ProductoFichaPendienteI711753000029000 } from './migrations/1753000029000-producto-ficha-pendiente-i71';
 import { BloqueoTemporalLoginI731753000030000 } from './migrations/1753000030000-bloqueo-temporal-login-i73';
 import { DevolucionClientesI811753000031000 } from './migrations/1753000031000-devolucion-clientes-i81';
+import { PqrsItemsI821753000032000 } from './migrations/1753000032000-pqrs-items-i82';
 import { runInitialSeed } from './seeds/initial.seed';
 
 export function buildDataSourceOptions(): DataSourceOptions {
@@ -115,6 +117,7 @@ export function buildDataSourceOptions(): DataSourceOptions {
       BoxCounter,
       PqrsCase,
       PqrsSupport,
+      PqrsCaseItem,
       StockCount,
       StockCountItem,
       Warehouse,
@@ -159,6 +162,7 @@ export function buildDataSourceOptions(): DataSourceOptions {
       ProductoFichaPendienteI711753000029000,
       BloqueoTemporalLoginI731753000030000,
       DevolucionClientesI811753000031000,
+      PqrsItemsI821753000032000,
     ],
     synchronize: false,
     logging: false,

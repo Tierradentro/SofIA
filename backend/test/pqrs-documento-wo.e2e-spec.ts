@@ -247,4 +247,151 @@ describe('Devoluciones — documento WO (DMC) (e2e)', () => {
     expect(res.body.despacho.numero).toBe(despacho.numero);
     expect(res.body.boxId).toBe(caja.boxId);
   });
+
+  // ------------------------------------------------------------------
+  // I82: caso multi-producto
+  // ------------------------------------------------------------------
+
+  it('la búsqueda por despacho devuelve los productos empacados para seleccionarlos', async () => {
+    const res = await t.http
+      .get(`/api/v1/pqrs/buscar?despacho=${despacho.numero}`)
+      .set('Authorization', `Bearer ${operadorToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.despachos.map((d: any) => d.id)).toContain(despacho.id);
+    // Productos del despacho con su cantidad empacada
+    const porCodigo = new Map<string, any>(res.body.productos.map((p: any) => [p.codigo, p]));
+    expect(porCodigo.get('PIST-001')?.cantidad).toBe(1);
+    expect(porCodigo.get('PIST-012')?.cantidad).toBe(15);
+  });
+
+  it('un solo caso incluye todos los productos del documento (ítems del caso)', async () => {
+    const res = await t.http
+      .post('/api/v1/pqrs')
+      .set('Authorization', `Bearer ${operadorToken}`)
+      .send({
+        clienteId,
+        items: [
+          { codigo: 'PIST-001', cantidad: 1 },
+          { codigo: 'PIST-012', cantidad: 15 },
+        ],
+        motivoCodigo: 'N04',
+        descripcionCaso: 'Devolución completa según DMC 857',
+        documento: 'DMC 857',
+        orderId: pedido.id,
+        dispatchId: despacho.id,
+        boxId: caja.boxId,
+      });
+    expect(res.status).toBe(201);
+    expect(res.body.estado).toBe('ABIERTA');
+    expect(res.body.documento).toBe('DMC 857');
+    // Total del caso = suma de ítems; factura automática desde el pedido
+    expect(res.body.cantidad).toBe(16);
+    expect(res.body.factura).toBe('FEIR10302');
+    expect(res.body.facturaManual).toBe(false);
+    // Ítems del caso con snapshots y empresa
+    expect(res.body.items).toHaveLength(2);
+    const porCodigo = new Map<string, any>(res.body.items.map((i: any) => [i.codigo, i]));
+    expect(porCodigo.get('PIST-001').cantidad).toBe(1);
+    expect(porCodigo.get('PIST-012').cantidad).toBe(15);
+    expect(porCodigo.get('PIST-012').empresa.nombre).toBe('IRE');
+    expect(res.body.items.every((i: any) => i.cantidadReingresada === 0)).toBe(true);
+    // El resumen del caso conserva el primer producto (compatibilidad)
+    expect(res.body.codigo).toBe('PIST-001');
+    (global as any).__casoMulti = res.body;
+  });
+
+  it('rechaza el caso sin productos y valida que cada producto esté en el pedido', async () => {
+    const sinItems = await t.http
+      .post('/api/v1/pqrs')
+      .set('Authorization', `Bearer ${operadorToken}`)
+      .send({
+        clienteId,
+        motivoCodigo: 'N04',
+        descripcionCaso: 'Sin productos',
+        facturaObservacion: 'x',
+      });
+    expect(sinItems.status).toBe(400);
+
+    // Producto ajeno al pedido asociado
+    const pAjeno = await t.http
+      .post('/api/v1/products')
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ empresaId: ireId, codigo: 'AJENO-1', descripcion: 'PRODUCTO AJENO AL PEDIDO', unidadMedida: 'UND', precio: 1000 });
+    expect(pAjeno.status).toBe(201);
+    const ajeno = await t.http
+      .post('/api/v1/pqrs')
+      .set('Authorization', `Bearer ${operadorToken}`)
+      .send({
+        clienteId,
+        items: [
+          { codigo: 'PIST-001', cantidad: 1 },
+          { codigo: 'AJENO-1', cantidad: 1 },
+        ],
+        motivoCodigo: 'N04',
+        descripcionCaso: 'Con producto que no está en el pedido',
+        orderId: pedido.id,
+      });
+    expect(ajeno.status).toBe(400);
+    expect(JSON.stringify(ajeno.body)).toContain('AJENO-1');
+  });
+
+  it('el reingreso al inventario es por ítem del caso multi-producto', async () => {
+    const caso = (global as any).__casoMulti;
+    // Bahía de devoluciones para el ingreso físico
+    const piso = await t.dataSource.query(`SELECT id FROM warehouse_floors ORDER BY numero LIMIT 1`);
+    await t.dataSource.query(
+      `INSERT INTO warehouse_areas (id, floor_id, tipo, alias, pos_x, pos_y, ancho_m, alto_m, permite_productos, activo)
+       VALUES (gen_random_uuid(), $1, 'BAHIA_DEVOLUCIONES', 'Bahía de Devoluciones I82', 44, 6, 8, 4, true, true)
+       ON CONFLICT DO NOTHING`,
+      [piso[0].id],
+    );
+    const bahia = await t.dataSource.query(
+      `SELECT id FROM warehouse_areas WHERE alias='Bahía de Devoluciones I82' LIMIT 1`,
+    );
+    const bahiaId = bahia[0].id;
+    const itemPist = caso.items.find((i: any) => i.codigo === 'PIST-001');
+    const itemSantro = caso.items.find((i: any) => i.codigo === 'PIST-012');
+
+    // Con dos productos pendientes hay que indicar el ítem
+    const ambiguo = await t.http
+      .post(`/api/v1/pqrs/${caso.id}/reingresar`)
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ areaId: bahiaId });
+    expect(ambiguo.status).toBe(400);
+
+    // Aceptar el ítem de 1 unidad
+    const r1 = await t.http
+      .post(`/api/v1/pqrs/${caso.id}/reingresar`)
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ itemId: itemPist.id, areaId: bahiaId, notas: 'Aceptado completo' });
+    expect(r1.status).toBe(201);
+    const itemsR1 = new Map<string, any>(r1.body.items.map((i: any) => [i.codigo, i]));
+    expect(itemsR1.get('PIST-001').cantidadReingresada).toBe(1);
+    expect(itemsR1.get('PIST-012').cantidadReingresada).toBe(0);
+    expect(r1.body.cantidadReingresada).toBe(1);
+
+    // Aceptar 5 de las 15 del otro ítem y luego el resto
+    const r2 = await t.http
+      .post(`/api/v1/pqrs/${caso.id}/reingresar`)
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ itemId: itemSantro.id, cantidad: 5, areaId: bahiaId });
+    expect(r2.status).toBe(201);
+    expect(r2.body.cantidadReingresada).toBe(6);
+    // Ya solo queda pendiente un ítem: sin itemId se acepta ese
+    const r3 = await t.http
+      .post(`/api/v1/pqrs/${caso.id}/reingresar`)
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ areaId: bahiaId });
+    expect(r3.status).toBe(201);
+    expect(r3.body.cantidadReingresada).toBe(16);
+    const itemsR3 = new Map<string, any>(r3.body.items.map((i: any) => [i.codigo, i]));
+    expect(itemsR3.get('PIST-012').cantidadReingresada).toBe(15);
+
+    // No se puede aceptar más de lo devuelto
+    const excede = await t.http
+      .post(`/api/v1/pqrs/${caso.id}/reingresar`)
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ itemId: itemSantro.id, cantidad: 1, areaId: bahiaId });
+    expect(excede.status).toBe(400);
+  });
 });

@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -7,23 +10,14 @@ import {
   IsUUID,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { PqrsPriority } from '../entities/pqrs-case.entity';
 import { PqrsSupportType } from '../entities/pqrs-support.entity';
 
-/**
- * HU-043 / CU-006 / CU-007: crear caso de devolución.
- * El producto se escanea o selecciona; la asociación a pedido/despacho es
- * opcional (sin coincidencia → factura manual u observación obligatoria).
- */
-export class CreatePqrsCaseDto {
-  @IsUUID()
-  clienteId: string;
-
-  @IsOptional()
-  @IsUUID()
-  comercialId?: string;
-
+/** I82: ítem del caso (producto + cantidad devuelta). */
+export class PqrsItemDto {
   /** Código escaneado (cualquier identificador del producto). */
   @IsString()
   @IsNotEmpty()
@@ -34,6 +28,43 @@ export class CreatePqrsCaseDto {
   @IsInt()
   @Min(1)
   cantidad?: number;
+}
+
+/**
+ * HU-043 / CU-006 / CU-007: crear caso de devolución.
+ * El producto se escanea o selecciona; la asociación a pedido/despacho es
+ * opcional (sin coincidencia → factura manual u observación obligatoria).
+ * I82: el caso puede tener VARIOS productos (`items`); `codigo`+`cantidad`
+ * quedan como atajo de un solo ítem.
+ */
+export class CreatePqrsCaseDto {
+  @IsUUID()
+  clienteId: string;
+
+  @IsOptional()
+  @IsUUID()
+  comercialId?: string;
+
+  /** Código escaneado (atajo de un solo ítem; se puede omitir si hay items). */
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(60)
+  codigo?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  cantidad?: number;
+
+  /** I82: productos del caso (todos los del documento WO o los del despacho). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => PqrsItemDto)
+  items?: PqrsItemDto[];
 
   /** Factura de venta (manual si no hubo coincidencia, HU-045). */
   @IsOptional()
@@ -88,6 +119,16 @@ export class CreatePqrsCaseDto {
   boxId?: string;
 }
 
+/** I82: corrección de la cantidad de un ítem del caso. */
+export class PqrsItemCorreccionDto {
+  @IsUUID()
+  itemId: string;
+
+  @IsInt()
+  @Min(1)
+  cantidad: number;
+}
+
 /** M11: Generador corrige la información y devuelve el caso a ABIERTA. */
 export class CorrectPqrsCaseDto {
   @IsOptional()
@@ -134,6 +175,14 @@ export class CorrectPqrsCaseDto {
   @IsIn([PqrsPriority.ALTA, PqrsPriority.MEDIA, PqrsPriority.BAJA])
   prioridad?: PqrsPriority;
 
+  /** I82: ajuste de cantidades por ítem (casos multi-producto). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => PqrsItemCorreccionDto)
+  items?: PqrsItemCorreccionDto[];
+
   /** Motivo de la corrección (auditoría). */
   @IsString()
   @IsNotEmpty()
@@ -166,6 +215,14 @@ export class ReingresoDto {
   @IsInt()
   @Min(1)
   cantidad?: number;
+
+  /**
+   * I82: ítem del caso que se acepta (obligatorio cuando el caso tiene
+   * varios productos con unidades pendientes).
+   */
+  @IsOptional()
+  @IsUUID()
+  itemId?: string;
 
   /**
    * I42: bahía de devoluciones (área de bodega tipo BAHIA_DEVOLUCIONES)

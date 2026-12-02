@@ -7,6 +7,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { existsSync } from 'fs';
 import { PqrsCase, PqrsStatus } from './entities/pqrs-case.entity';
+import { PqrsCaseItem } from './entities/pqrs-case-item.entity';
 import { PqrsSupport, PqrsSupportType } from './entities/pqrs-support.entity';
 import { PqrsReason } from './entities/pqrs-reason.entity';
 import { Product } from '../products/entities/product.entity';
@@ -42,6 +43,16 @@ export interface BusquedaResultado {
   pedidos: { id: string; numero: string; numeroFactura: string | null; clienteId: string; estado: string }[];
   despachos: { id: string; numero: string; clienteId: string; estado: string }[];
   cajas: { boxId: string; dispatchId: string; estado: string }[];
+  /**
+   * I82: productos que se pueden devolver — los empacados en los despachos
+   * encontrados (o del pedido si aún no hay despacho), con su cantidad.
+   */
+  productos: {
+    productId: string;
+    codigo: string;
+    descripcion: string;
+    cantidad: number;
+  }[];
 }
 
 /**
@@ -78,7 +89,7 @@ export class PqrsService {
   // HU-044: búsqueda automática por producto, caja, factura o despacho
   // ------------------------------------------------------------------
   async buscar(params: { codigo?: string; boxId?: string; factura?: string; despacho?: string }): Promise<BusquedaResultado> {
-    const resultado: BusquedaResultado = { pedidos: [], despachos: [], cajas: [] };
+    const resultado: BusquedaResultado = { pedidos: [], despachos: [], cajas: [], productos: [] };
     const { codigo, boxId, factura, despacho } = params;
 
     if (codigo?.trim()) {
@@ -170,6 +181,35 @@ export class PqrsService {
     resultado.pedidos = [...new Map(resultado.pedidos.map((p) => [p.id, p])).values()];
     resultado.despachos = [...new Map(resultado.despachos.map((d) => [d.id, d])).values()];
     resultado.cajas = [...new Map(resultado.cajas.map((c) => [c.boxId, c])).values()];
+
+    // I82: productos devolvibles — los empacados en los despachos
+    // encontrados; sin despacho, los del pedido (puede estar sin despachar).
+    if (resultado.despachos.length) {
+      const ids = resultado.despachos.map((d) => d.id);
+      resultado.productos = await this.dataSource.query(
+        `SELECT bi.product_id AS "productId", bi.codigo, MAX(p.descripcion) AS descripcion,
+                SUM(bi.cantidad)::int AS cantidad
+         FROM box_items bi
+         JOIN boxes b ON b.id = bi.box_id
+         JOIN products p ON p.id = bi.product_id
+         WHERE b.dispatch_id = ANY($1)
+         GROUP BY bi.product_id, bi.codigo
+         ORDER BY bi.codigo`,
+        [ids],
+      );
+    } else if (resultado.pedidos.length) {
+      const ids = resultado.pedidos.map((p) => p.id);
+      resultado.productos = await this.dataSource.query(
+        `SELECT oi.product_id AS "productId", p.codigo, MAX(p.descripcion) AS descripcion,
+                SUM(oi.cantidad)::int AS cantidad
+         FROM order_items oi
+         JOIN products p ON p.id = oi.product_id
+         WHERE oi.order_id = ANY($1)
+         GROUP BY oi.product_id, p.codigo
+         ORDER BY p.codigo`,
+        [ids],
+      );
+    }
     return resultado;
   }
 
@@ -253,7 +293,7 @@ export class PqrsService {
     // Con la factura aplicada se recupera pedido, despachos y cajas
     const asociacion: BusquedaResultado = d.facturaAplicada
       ? await this.buscar({ factura: d.facturaAplicada })
-      : { pedidos: [], despachos: [], cajas: [] };
+      : { pedidos: [], despachos: [], cajas: [], productos: [] };
 
     await this.audit.log({
       usuarioId: user.id,
@@ -292,12 +332,36 @@ export class PqrsService {
       .findOne({ where: { id: dto.clienteId } });
     if (!cliente) throw new NotFoundException('Cliente no encontrado');
 
-    const producto = await this.resolverProductoUnico(dto.codigo);
-    if (!producto) {
-      throw new NotFoundException(
-        `El código ${dto.codigo} no corresponde a ningún producto registrado`,
+    // I82: uno o varios productos por caso. El atajo codigo+cantidad sigue
+    // sirviendo para el caso de un solo ítem.
+    const itemsEntrada: { codigo: string; cantidad: number }[] = dto.items?.length
+      ? dto.items.map((i) => ({ codigo: i.codigo, cantidad: i.cantidad ?? 1 }))
+      : dto.codigo
+        ? [{ codigo: dto.codigo, cantidad: dto.cantidad ?? 1 }]
+        : [];
+    if (!itemsEntrada.length) {
+      throw new BadRequestException(
+        'El caso debe incluir al menos un producto (items o código)',
       );
     }
+    // Un mismo producto aparece una sola vez (las cantidades se acumulan)
+    const agrupados = new Map<string, number>();
+    for (const i of itemsEntrada) {
+      const clave = i.codigo.trim().toUpperCase();
+      agrupados.set(clave, (agrupados.get(clave) ?? 0) + i.cantidad);
+    }
+    // Resolver cada producto del caso
+    const productosCaso: { producto: Product; cantidad: number }[] = [];
+    for (const [codigo, cantidad] of agrupados) {
+      const producto = await this.resolverProductoUnico(codigo);
+      if (!producto) {
+        throw new NotFoundException(
+          `El código ${codigo} no corresponde a ningún producto registrado`,
+        );
+      }
+      productosCaso.push({ producto, cantidad });
+    }
+    const producto = productosCaso[0].producto;
 
     const motivo = await this.dataSource
       .getRepository(PqrsReason)
@@ -313,12 +377,14 @@ export class PqrsService {
         .getRepository(Order)
         .findOne({ where: { id: dto.orderId } });
       if (!order) throw new NotFoundException('Pedido no encontrado');
-      const enPedido = await this.dataSource.query(
-        `SELECT 1 FROM order_items WHERE order_id = $1 AND product_id = $2 LIMIT 1`,
-        [order.id, producto.id],
-      );
-      if (enPedido.length === 0) {
-        throw new BadRequestException(`El producto ${producto.codigo} no está en el pedido ${order.numero}`);
+      for (const { producto: p } of productosCaso) {
+        const enPedido = await this.dataSource.query(
+          `SELECT 1 FROM order_items WHERE order_id = $1 AND product_id = $2 LIMIT 1`,
+          [order.id, p.id],
+        );
+        if (enPedido.length === 0) {
+          throw new BadRequestException(`El producto ${p.codigo} no está en el pedido ${order.numero}`);
+        }
       }
     }
     if (dto.dispatchId) {
@@ -336,15 +402,17 @@ export class PqrsService {
       observacion: dto.facturaObservacion,
     });
 
+    const cantidadTotal = productosCaso.reduce((a, i) => a + i.cantidad, 0);
     const caso = await this.dataSource.getRepository(PqrsCase).save(
       this.dataSource.getRepository(PqrsCase).create({
         clienteId: dto.clienteId,
         comercialId: dto.comercialId ?? null,
+        // Las columnas del caso quedan como resumen: primer ítem + total
         productId: producto.id,
         codigo: producto.codigo,
         marca: producto.marca ?? null,
         descripcion: producto.descripcion,
-        cantidad: dto.cantidad ?? 1,
+        cantidad: cantidadTotal,
         factura,
         facturaManual,
         facturaObservacion: dto.facturaObservacion?.trim() || null,
@@ -361,6 +429,20 @@ export class PqrsService {
         createdBy: user.id,
       }),
     );
+    // I82: ítems del caso (snapshots del producto)
+    const repoItems = this.dataSource.getRepository(PqrsCaseItem);
+    for (const { producto: p, cantidad } of productosCaso) {
+      await repoItems.save(
+        repoItems.create({
+          caseId: caso.id,
+          productId: p.id,
+          codigo: p.codigo,
+          marca: p.marca ?? null,
+          descripcion: p.descripcion,
+          cantidad,
+        }),
+      );
+    }
     await this.audit.log({
       usuarioId: user.id,
       usuarioUsername: user.username,
@@ -371,6 +453,7 @@ export class PqrsService {
         clienteId: caso.clienteId,
         codigo: caso.codigo,
         cantidad: caso.cantidad,
+        items: productosCaso.map((i) => ({ codigo: i.producto.codigo, cantidad: i.cantidad })),
         motivo: caso.motivoCodigo,
         factura: caso.factura,
         orderId: caso.orderId,
@@ -517,6 +600,41 @@ export class PqrsService {
         nuevo[campo] = (caso as any)[campo];
       }
     }
+    // I82: ajuste de cantidades por ítem (casos multi-producto)
+    const repoItems = this.dataSource.getRepository(PqrsCaseItem);
+    const itemsCaso = await repoItems.find({ where: { caseId: id } });
+    if (dto.items?.length) {
+      for (const corr of dto.items) {
+        const item = itemsCaso.find((i) => i.id === corr.itemId);
+        if (!item) {
+          throw new BadRequestException('Un ítem de la corrección no pertenece al caso');
+        }
+        if (corr.cantidad < item.cantidadReingresada) {
+          throw new BadRequestException(
+            `El ítem ${item.codigo} ya tiene ${item.cantidadReingresada} unidades aceptadas: la cantidad no puede ser menor`,
+          );
+        }
+      }
+      for (const corr of dto.items) {
+        const item = itemsCaso.find((i) => i.id === corr.itemId)!;
+        anterior[`cantidad:${item.codigo}`] = item.cantidad;
+        await repoItems.update(item.id, { cantidad: corr.cantidad });
+        item.cantidad = corr.cantidad;
+        nuevo[`cantidad:${item.codigo}`] = corr.cantidad;
+      }
+      // El total del caso se recalcula con los ítems
+      caso.cantidad = itemsCaso.reduce((a, i) => a + i.cantidad, 0);
+    } else if (dto.cantidad !== undefined && itemsCaso.length === 1) {
+      // Caso de un solo ítem: la corrección clásica se refleja en el ítem
+      const item = itemsCaso[0];
+      if (dto.cantidad < item.cantidadReingresada) {
+        throw new BadRequestException(
+          `La cantidad (${dto.cantidad}) no puede ser menor que lo ya reingresado (${item.cantidadReingresada})`,
+        );
+      }
+      await repoItems.update(item.id, { cantidad: dto.cantidad });
+      item.cantidad = dto.cantidad;
+    }
     // La cantidad reingresada no puede superar la nueva cantidad
     if (caso.cantidadReingresada > caso.cantidad) {
       throw new BadRequestException(
@@ -596,8 +714,34 @@ export class PqrsService {
     if (caso.estado === PqrsStatus.CANCELADA) {
       throw new BadRequestException('No se reingresa mercancía de un caso CANCELADO');
     }
-    const cantidad = dto.cantidad ?? caso.cantidad - caso.cantidadReingresada;
-    validarReingreso(caso.cantidad, caso.cantidadReingresada, cantidad);
+    // I82: el reingreso es por ítem del caso. Sin itemId se usa el único
+    // ítem pendiente; con varios pendientes hay que indicar el producto.
+    const repoItems = this.dataSource.getRepository(PqrsCaseItem);
+    const itemsCaso = await repoItems.find({ where: { caseId: id } });
+    let item: PqrsCaseItem | null = null;
+    if (itemsCaso.length) {
+      if (dto.itemId) {
+        item = itemsCaso.find((i) => i.id === dto.itemId) ?? null;
+        if (!item) throw new BadRequestException('El ítem no pertenece al caso');
+      } else {
+        const pendientes = itemsCaso.filter(
+          (i) => i.cantidad - i.cantidadReingresada > 0,
+        );
+        if (pendientes.length > 1) {
+          throw new BadRequestException(
+            'El caso tiene varios productos pendientes: indique cuál se acepta',
+          );
+        }
+        item = pendientes[0] ?? null;
+      }
+    }
+    // Ítem destino del movimiento (caso con ítems) o el resumen del caso
+    const productoId = item?.productId ?? caso.productId;
+    const codigoItem = item?.codigo ?? caso.codigo;
+    const cantidadCaso = item ? item.cantidad : caso.cantidad;
+    const reingresadaItem = item ? item.cantidadReingresada : caso.cantidadReingresada;
+    const cantidad = dto.cantidad ?? cantidadCaso - reingresadaItem;
+    validarReingreso(cantidadCaso, reingresadaItem, cantidad);
     // I42: la mercancía aceptada se ingresa físicamente a una bahía de
     // devoluciones (área activa, con productos y de ese tipo).
     const area = await this.dataSource.getRepository(WarehouseArea).findOne({
@@ -613,7 +757,7 @@ export class PqrsService {
     await this.dataSource.transaction(async (em) => {
       await this.movements.apply(
         {
-          productId: caso.productId,
+          productId: productoId,
           tipo: MovementType.REINGRESO_DEVOLUCION,
           cantidadDelta: cantidad,
           docTipo: 'PQRS',
@@ -627,14 +771,14 @@ export class PqrsService {
       // oficial se recalcula como en cualquier asignación (mayor cantidad).
       const repoLoc = em.getRepository(WarehouseProductLocation);
       const existente = await repoLoc.findOne({
-        where: { productId: caso.productId, areaId: area.id },
+        where: { productId: productoId, areaId: area.id },
       });
       if (existente) {
         await repoLoc.update(existente.id, { cantidad: existente.cantidad + cantidad });
       } else {
         await repoLoc.save(
           repoLoc.create({
-            productId: caso.productId,
+            productId: productoId,
             rackId: null,
             nivel: null,
             areaId: area.id,
@@ -645,7 +789,7 @@ export class PqrsService {
           } as Partial<WarehouseProductLocation>),
         );
       }
-      const todas = await repoLoc.find({ where: { productId: caso.productId } });
+      const todas = await repoLoc.find({ where: { productId: productoId } });
       let max = -1;
       let oficialId: string | null = null;
       for (const t of todas) {
@@ -654,8 +798,14 @@ export class PqrsService {
           oficialId = t.id;
         }
       }
-      await repoLoc.update({ productId: caso.productId }, { esOficial: false });
+      await repoLoc.update({ productId: productoId }, { esOficial: false });
       if (oficialId) await repoLoc.update(oficialId, { esOficial: true });
+      if (item) {
+        await em.query(
+          `UPDATE pqrs_case_items SET cantidad_reingresada = cantidad_reingresada + $2 WHERE id = $1`,
+          [item.id, cantidad],
+        );
+      }
       await em.query(
         `UPDATE pqrs_cases SET cantidad_reingresada = cantidad_reingresada + $2 WHERE id = $1`,
         [caso.id, cantidad],
@@ -668,7 +818,7 @@ export class PqrsService {
           tabla: TABLA,
           registroId: id,
           valorNuevo: {
-            codigo: caso.codigo,
+            codigo: codigoItem,
             cantidad,
             notas: dto.notas,
             bahiaId: area.id,
@@ -704,10 +854,20 @@ export class PqrsService {
       `SELECT p.id, e.nombre AS empresa FROM products p JOIN companies e ON e.id = p.empresa_id`,
     );
     const empresas = new Map(productos.map((p: any) => [p.id, p.empresa]));
+    // I82: cuántos productos tiene cada caso (multi-ítem)
+    const conteos: any[] = casos.length
+      ? await this.dataSource.query(
+          `SELECT case_id AS "caseId", COUNT(*)::int AS n FROM pqrs_case_items
+           WHERE case_id = ANY($1) GROUP BY case_id`,
+          [casos.map((c) => c.id)],
+        )
+      : [];
+    const mapaItems = new Map(conteos.map((r: any) => [r.caseId, r.n]));
     return casos.map((c) => ({
       ...c,
       clienteNombre: mapa.get(c.clienteId) ?? null,
       empresaNombre: empresas.get(c.productId) ?? null,
+      itemsCount: mapaItems.get(c.id) ?? 1,
     }));
   }
 
@@ -776,6 +936,19 @@ export class PqrsService {
       );
       empresa = filas[0] ?? null;
     }
+    // I82: ítems del caso (multi-producto) con su empresa
+    const items = await this.dataSource.getRepository(PqrsCaseItem).find({
+      where: { caseId: id },
+      order: { createdAt: 'ASC' },
+    });
+    const itemsDetalle: any[] = [];
+    for (const it of items) {
+      const fila = await this.dataSource.query(
+        `SELECT e.id, e.nombre FROM products p JOIN companies e ON e.id = p.empresa_id WHERE p.id = $1`,
+        [it.productId],
+      );
+      itemsDetalle.push({ ...it, empresa: fila[0] ?? null });
+    }
     return {
       ...caso,
       cliente,
@@ -785,6 +958,7 @@ export class PqrsService {
       pedido,
       despacho,
       empresa,
+      items: itemsDetalle,
       trazabilidad: { creadoPor: publico(creadoPor), atendidoPor: publico(atendidoPor) },
     };
   }

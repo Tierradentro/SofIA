@@ -17,6 +17,17 @@ interface Soporte {
   nombreOriginal: string | null;
 }
 
+/** I82: ítem del caso (caso multi-producto). */
+interface CasoItem {
+  id: string;
+  codigo: string;
+  descripcion: string;
+  marca: string | null;
+  cantidad: number;
+  cantidadReingresada: number;
+  empresa?: { id: string; nombre: string } | null;
+}
+
 interface Caso {
   id: string;
   clienteId: string;
@@ -50,6 +61,9 @@ interface Caso {
   empresa?: { id: string; nombre: string } | null;
   empresaNombre?: string | null;
   soportes?: Soporte[];
+  /** I82: productos del caso (multi-ítem); el caso conserva el resumen del primero. */
+  items?: CasoItem[];
+  itemsCount?: number;
   createdAt: string;
   cerradaAt: string | null;
   /** I25: quién creó/recibió el caso y quién lo atendió */
@@ -63,6 +77,8 @@ interface Busqueda {
   pedidos: { id: string; numero: string; numeroFactura: string | null }[];
   despachos: { id: string; numero: string; estado: string }[];
   cajas: { boxId: string; dispatchId: string; estado: string }[];
+  /** I82: productos empacados en los despachos/pedidos encontrados. */
+  productos: { productId: string; codigo: string; descripcion: string; cantidad: number }[];
 }
 
 /** I81: resultado del procesamiento de la «Devolución de clientes» (DMC) de WO. */
@@ -146,6 +162,10 @@ export default function DevolucionesPage() {
   const [procesandoWo, setProcesandoWo] = useState(false);
   const [docWo, setDocWo] = useState<DocWo | null>(null);
   const [documentoWo, setDocumentoWo] = useState('');
+  // I82: caso multi-producto — ítems a devolver y selección desde el despacho
+  const [itemsCaso, setItemsCaso] = useState<{ codigo: string; descripcion: string; cantidad: number }[]>([]);
+  const [selDespacho, setSelDespacho] = useState<Record<string, number>>({});
+  const [itemReingresoId, setItemReingresoId] = useState('');
 
   // Soportes
   const [archivoSoporte, setArchivoSoporte] = useState<File | null>(null);
@@ -234,7 +254,10 @@ export default function DevolucionesPage() {
 
   async function cargarDetalle(id: string) {
     const { status, body } = await api<Caso>(`/pqrs/${id}`);
-    if (status === 200) setCaso(body);
+    if (status === 200) {
+      setCaso(body);
+      setItemReingresoId('');
+    }
   }
 
   /** I25: el Generador retira un soporte cargado por error (casos abiertos). */
@@ -318,13 +341,54 @@ export default function DevolucionesPage() {
     }
   }
 
-  /** I81: crea el caso de un ítem del documento con los datos ya cruzados. */
-  function usarEnCaso(item: DocWo['items'][number]) {
-    if (!docWo || !item.producto) return;
+  /** I82: agrega un producto al caso (mismo código → acumula la cantidad). */
+  function agregarItem(cod: string, desc: string, cant: number) {
+    const c = cod.trim();
+    if (!c || cant < 1) return;
+    setItemsCaso((prev) => {
+      const i = prev.findIndex((x) => x.codigo.toUpperCase() === c.toUpperCase());
+      if (i >= 0) {
+        const copia = [...prev];
+        copia[i] = { ...copia[i], cantidad: copia[i].cantidad + cant };
+        return copia;
+      }
+      return [...prev, { codigo: c, descripcion: desc, cantidad: cant }];
+    });
+  }
+
+  /** I82: agrega los productos marcados del despacho/pedido encontrado. */
+  function agregarSeleccionados() {
+    if (!busqueda) return;
+    let n = 0;
+    for (const p of busqueda.productos) {
+      const cant = selDespacho[p.productId] ?? 0;
+      if (cant > 0) {
+        agregarItem(p.codigo, p.descripcion, cant);
+        n++;
+      }
+    }
+    if (n) {
+      setMensaje(`${n} producto(s) agregados al caso`);
+      setSelDespacho({});
+    }
+  }
+
+  /** I82: un SOLO caso con todos los productos cruzados del documento WO. */
+  function crearCasoDocumento() {
+    if (!docWo) return;
+    const cruzados = docWo.items.filter((i) => i.producto);
+    if (!cruzados.length) {
+      return setError('Ningún producto del documento cruza con el catálogo');
+    }
+    setItemsCaso(
+      cruzados.map((i) => ({
+        codigo: i.producto!.codigo,
+        descripcion: i.producto!.descripcion,
+        cantidad: i.cantidad,
+      })),
+    );
     setMostrarCrear(true);
     if (docWo.cliente) setClienteId(docWo.cliente.id);
-    setCodigo(item.producto.codigo);
-    setCantidad(String(item.cantidad));
     if (docWo.factura) setFactura(docWo.factura);
     setBusqueda(docWo.asociacion);
     setOrderIdSel(docWo.asociacion.pedidos[0]?.id ?? '');
@@ -335,13 +399,18 @@ export default function DevolucionesPage() {
 
   async function crear() {
     limpiarAvisos();
+    if (!itemsCaso.length && !codigo.trim()) {
+      return setError('Agregue al menos un producto al caso');
+    }
     const { status, body } = await api<any>('/pqrs', {
       method: 'POST',
       body: JSON.stringify({
         clienteId,
         comercialId: comercialId || undefined,
-        codigo: codigo.trim(),
-        cantidad: parseInt(cantidad, 10) || 1,
+        // I82: lista de productos; codigo+cantidad queda como atajo de uno solo
+        ...(itemsCaso.length
+          ? { items: itemsCaso.map((i) => ({ codigo: i.codigo, cantidad: i.cantidad })) }
+          : { codigo: codigo.trim(), cantidad: parseInt(cantidad, 10) || 1 }),
         motivoCodigo,
         detalle: detalle || undefined,
         descripcionCaso,
@@ -359,6 +428,7 @@ export default function DevolucionesPage() {
       setMensaje('Caso creado: ABIERTO');
       setMostrarCrear(false);
       setCodigo('');
+      setCantidad('1');
       setDescripcionCaso('');
       setFactura('');
       setFacturaObservacion('');
@@ -367,6 +437,8 @@ export default function DevolucionesPage() {
       setDispatchIdSel('');
       setBoxIdSel('');
       setDocumentoWo('');
+      setItemsCaso([]);
+      setSelDespacho({});
       cargarLista();
       cargarDetalle(body.id);
     } else setError(mensajeError(body, 'No se pudo crear el caso'));
@@ -419,7 +491,7 @@ export default function DevolucionesPage() {
     return (
       <AppShell sesion={sesion}>
       <EncabezadoPagina
-        titulo={`Caso ${caso.codigo} × ${caso.cantidad}`}
+        titulo={`Caso ${caso.codigo}${(caso.items?.length ?? 1) > 1 ? ` (+${(caso.items?.length ?? 1) - 1} productos)` : ''} × ${caso.cantidad}`}
         acciones={
           <button onClick={() => { setCaso(null); cargarLista(); }} className={CLASE_BOTON_SECUNDARIO}>
             ← Volver
@@ -469,6 +541,37 @@ export default function DevolucionesPage() {
             )}
           </div>
         </section>
+
+        {/* I82: productos del caso (multi-ítem) */}
+        {caso.items && caso.items.length > 0 && (
+          <section className="mb-4 rounded-lg bg-white p-4 shadow text-sm">
+            <h2 className="mb-2 font-semibold">Productos del caso ({caso.items.length})</h2>
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b text-left text-slate-500">
+                    <th className="py-1">Código</th>
+                    <th>Descripción</th>
+                    <th>Empresa</th>
+                    <th>Cant.</th>
+                    <th>Aceptadas</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {caso.items.map((i) => (
+                    <tr key={i.id} className="border-b last:border-0">
+                      <td className="py-1 font-medium">{i.codigo}</td>
+                      <td>{i.descripcion}{i.marca ? ` (${i.marca})` : ''}</td>
+                      <td>{i.empresa?.nombre ?? '—'}</td>
+                      <td>{i.cantidad}</td>
+                      <td>{i.cantidadReingresada}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         {/* Soportes (HU-046) */}
         <section className="mb-4 rounded-lg bg-white p-4 shadow">
@@ -586,6 +689,26 @@ export default function DevolucionesPage() {
                 quedan ubicadas en la bahía de devoluciones seleccionada.
               </p>
               <p className="mb-2 text-slate-500">Pendiente por aceptar: <span className="font-semibold text-slate-700">{caso.cantidad - caso.cantidadReingresada}</span></p>
+              {/* I82: con varios productos se indica cuál se acepta */}
+              {caso.items && caso.items.length > 1 && (
+                <div className="mb-2">
+                  <select
+                    value={itemReingresoId}
+                    onChange={(e) => setItemReingresoId(e.target.value)}
+                    className="rounded border px-2 py-1"
+                    title="Producto del caso que se acepta"
+                  >
+                    <option value="">Producto a aceptar…</option>
+                    {caso.items
+                      .filter((i) => i.cantidad - i.cantidadReingresada > 0)
+                      .map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.codigo} — pendiente {i.cantidad - i.cantidadReingresada}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
                 <input value={cantidadReingreso} onChange={(e) => setCantidadReingreso(e.target.value)} placeholder="Cantidad" type="number" min={1} className="w-24 rounded border px-2 py-1" />
                 <select
@@ -604,6 +727,7 @@ export default function DevolucionesPage() {
                       cantidad: cantidadReingreso ? parseInt(cantidadReingreso, 10) : undefined,
                       areaId: bahiaId || undefined,
                       notas: notasReingreso || undefined,
+                      itemId: itemReingresoId || undefined,
                     })
                   }
                   className="rounded bg-menta-600 px-3 py-1 font-medium text-white hover:bg-menta-500"
@@ -736,8 +860,23 @@ export default function DevolucionesPage() {
                 </p>
               )}
 
-              <p className="mt-3 mb-1 font-medium">Productos devueltos ({docWo.items.length})</p>
-              <div className="overflow-x-auto">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <p className="font-medium">Productos devueltos ({docWo.items.length})</p>
+                <span className="text-slate-400">·</span>
+                <button
+                  onClick={crearCasoDocumento}
+                  className="rounded bg-sofia-600 px-3 py-1 font-medium text-white"
+                  title="Un solo caso con todos los productos que cruzaron con el catálogo"
+                >
+                  Crear un caso con todos los productos cruzados
+                </button>
+                {docWo.items.some((i) => !i.producto) && (
+                  <span className="text-xs text-amber-700">
+                    Los ítems sin cruce no se incluyen: regístrelos primero en el catálogo.
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b text-left text-slate-500">
@@ -745,7 +884,6 @@ export default function DevolucionesPage() {
                       <th>Cant.</th>
                       <th>V. unitario</th>
                       <th>Producto en SofIA</th>
-                      <th></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -764,13 +902,6 @@ export default function DevolucionesPage() {
                             <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">
                               Sin cruce
                             </span>
-                          )}
-                        </td>
-                        <td>
-                          {i.producto && (
-                            <button onClick={() => usarEnCaso(i)} className="text-sofia-700 hover:underline">
-                              Crear caso
-                            </button>
                           )}
                         </td>
                       </tr>
@@ -794,8 +925,6 @@ export default function DevolucionesPage() {
               <option value="">Comercial…</option>
               {comerciales.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
             </select>
-            <input value={codigo} onChange={(e) => setCodigo(e.target.value)} placeholder="Escanear/seleccionar producto (código)…" className="rounded border px-2 py-1" />
-            <input value={cantidad} onChange={(e) => setCantidad(e.target.value)} type="number" min={1} placeholder="Cantidad" className="rounded border px-2 py-1" />
             <select value={motivoCodigo} onChange={(e) => setMotivoCodigo(e.target.value)} className="rounded border px-2 py-1">
               <optgroup label="Garantía">
                 {motivos.filter((m) => m.concepto === 'GARANTIA').map((m) => (
@@ -814,6 +943,71 @@ export default function DevolucionesPage() {
               <option value="BAJA">Prioridad baja</option>
             </select>
           </div>
+
+          {/* I82: productos a devolver — el caso admite uno o varios */}
+          <div className="mt-3 rounded border p-2">
+            <p className="mb-1 font-medium">Productos a devolver ({itemsCaso.length})</p>
+            {itemsCaso.length > 0 && (
+              <ul className="mb-2 space-y-1">
+                {itemsCaso.map((i) => (
+                  <li key={i.codigo.toUpperCase()} className="flex items-center justify-between rounded bg-slate-50 px-2 py-1">
+                    <span>
+                      <span className="font-medium">{i.codigo}</span>
+                      {i.descripcion && <span className="text-slate-500"> — {i.descripcion}</span>}
+                      <span className="text-slate-500"> × {i.cantidad}</span>
+                    </span>
+                    <button
+                      onClick={() =>
+                        setItemsCaso((prev) => prev.filter((x) => x.codigo.toUpperCase() !== i.codigo.toUpperCase()))
+                      }
+                      className="text-red-600 hover:underline"
+                    >
+                      Quitar
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={codigo}
+                onChange={(e) => setCodigo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    agregarItem(codigo, '', parseInt(cantidad, 10) || 1);
+                    setCodigo('');
+                    setCantidad('1');
+                  }
+                }}
+                placeholder="Código del producto…"
+                className="flex-1 rounded border px-2 py-1"
+              />
+              <input
+                value={cantidad}
+                onChange={(e) => setCantidad(e.target.value)}
+                type="number"
+                min={1}
+                placeholder="Cant."
+                className="w-24 rounded border px-2 py-1"
+              />
+              <button
+                onClick={() => {
+                  agregarItem(codigo, '', parseInt(cantidad, 10) || 1);
+                  setCodigo('');
+                  setCantidad('1');
+                }}
+                className={CLASE_BOTON_SECUNDARIO}
+              >
+                Agregar producto
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              El caso puede incluir varios productos: agréguelos uno a uno, selecciónelos desde la
+              búsqueda por despacho o cárguelos todos con el documento WO.
+            </p>
+          </div>
+
           <textarea value={descripcionCaso} onChange={(e) => setDescripcionCaso(e.target.value)} placeholder="Descripción del caso (obligatoria)…" className="mt-2 w-full rounded border px-2 py-1" rows={2} />
           <input value={detalle} onChange={(e) => setDetalle(e.target.value)} placeholder="Detalle del motivo…" className="mt-2 w-full rounded border px-2 py-1" />
 
@@ -844,6 +1038,60 @@ export default function DevolucionesPage() {
                   <option value="">Caja…</option>
                   {busqueda.cajas.map((c) => <option key={c.boxId} value={c.boxId}>{c.boxId}</option>)}
                 </select>
+                {/* I82: productos del despacho/pedido para elegir cuáles se devuelven */}
+                {busqueda.productos.length > 0 && (
+                  <div className="rounded bg-slate-50 p-2 sm:col-span-3">
+                    <p className="mb-1 font-medium">Productos encontrados — marque los que se devuelven</p>
+                    <ul className="space-y-1">
+                      {busqueda.productos.map((p) => {
+                        const sel = selDespacho[p.productId] ?? 0;
+                        return (
+                          <li key={p.productId} className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={sel > 0}
+                              onChange={(e) =>
+                                setSelDespacho((prev) => ({
+                                  ...prev,
+                                  [p.productId]: e.target.checked ? p.cantidad : 0,
+                                }))
+                              }
+                            />
+                            <span className="flex-1">
+                              <span className="font-medium">{p.codigo}</span>
+                              <span className="text-slate-500"> — {p.descripcion} (despachadas: {p.cantidad})</span>
+                            </span>
+                            {sel > 0 && (
+                              <input
+                                type="number"
+                                min={1}
+                                max={p.cantidad}
+                                value={sel}
+                                onChange={(e) =>
+                                  setSelDespacho((prev) => ({
+                                    ...prev,
+                                    [p.productId]: Math.min(
+                                      p.cantidad,
+                                      Math.max(1, parseInt(e.target.value, 10) || 1),
+                                    ),
+                                  }))
+                                }
+                                className="w-20 rounded border px-2 py-0.5"
+                                title="Cantidad a devolver"
+                              />
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <button
+                      onClick={agregarSeleccionados}
+                      className="mt-2 rounded bg-sofia-600 px-3 py-1 text-white"
+                    >
+                      Agregar seleccionados al caso
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -884,7 +1132,18 @@ export default function DevolucionesPage() {
             <tbody>
               {listaPagina.map((c) => (
                 <tr key={c.id} className="border-b last:border-0">
-                  <td className="py-2 font-medium">{c.codigo}</td>
+                  <td className="py-2 font-medium">
+                    {c.codigo}
+                    {/* I82: el caso puede tener varios productos */}
+                    {(c.itemsCount ?? 1) > 1 && (
+                      <span
+                        className="ml-1 rounded-full bg-sofia-100 px-2 py-0.5 text-xs font-medium text-sofia-700"
+                        title={`El caso incluye ${c.itemsCount} productos`}
+                      >
+                        +{(c.itemsCount ?? 1) - 1}
+                      </span>
+                    )}
+                  </td>
                   <td>{c.clienteNombre}</td>
                   <td>{c.empresaNombre ?? '—'}</td>
                   <td>{c.motivoCodigo}</td>
