@@ -613,13 +613,31 @@ export class DispatchesService {
     const links = await this.dataSource
       .getRepository(DispatchOrder)
       .find({ where: { dispatchId } });
+    const empresas = [...new Set(links.map((l) => l.empresaId))];
     let producto: Product | null = null;
-    for (const empresaId of [...new Set(links.map((l) => l.empresaId))]) {
+    // I83: un código de barras registrado SIEMPRE identifica a su producto.
+    // El mismo texto puede ser el OE o la referencia cruzada de OTRO producto
+    // («51760-2E000»: OE de CBKH-27 y barcode de YBH-25) y el cruce general
+    // devolvía el primero por OE — como ese producto no estaba en el pedido,
+    // el empaque se bloqueaba. Primero se busca solo por barcode en todas las
+    // empresas del despacho; sin barcode con ese texto, aplica el cruce
+    // general (código propio → OE → cruzadas).
+    for (const empresaId of empresas) {
       const matcher = await this.buildMatcher(empresaId);
-      const { producto: p } = matcher.match(dto.codigo);
+      const { producto: p } = matcher.matchPorBarcode(dto.codigo);
       if (p) {
         producto = p;
         break;
+      }
+    }
+    if (!producto) {
+      for (const empresaId of empresas) {
+        const matcher = await this.buildMatcher(empresaId);
+        const { producto: p } = matcher.match(dto.codigo);
+        if (p) {
+          producto = p;
+          break;
+        }
       }
     }
     if (!producto) {

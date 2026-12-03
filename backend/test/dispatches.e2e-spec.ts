@@ -912,4 +912,62 @@ describe('Despachos y cajas (e2e)', () => {
     expect(acciones).toContain('DESPACHO_PARCIAL_APROBADO');
     expect(acciones).toContain('DESPACHO_CANCELADO');
   });
+
+  it('I83: el escaneo del empaque resuelve por barcode aunque el texto sea el OE de otro producto', async () => {
+    // Caso real: «51760-2E000» es el OE de PCK-OE (NO está en el pedido) y
+    // el barcode de PCK-BC (SÍ está). Antes el cruce general traía PCK-OE
+    // por OE y el empaque se bloqueaba con «no tiene unidades pendientes».
+    const oe = await crearProducto('PCK-OE', 0, ireId);
+    await t.dataSource.query(`UPDATE products SET codigo_oe=$1 WHERE id=$2`, [
+      '51760-2E000',
+      oe.id,
+    ]);
+    await crearProducto('PCK-BC', 10, ireId, '51760-2E000');
+    await crearProducto('PCK-REF', 5, ireId);
+
+    const pedido = await crearPedidoAprobado(ireId, [
+      { referencia: 'PCK-BC', cantidad: 2, scanCode: '51760-2E000' },
+      { referencia: 'PCK-REF', cantidad: 1, scanCode: 'PCK-REF' },
+    ]);
+    const dsp = await t.http
+      .post('/api/v1/dispatches')
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ orderId: pedido.id });
+    expect(dsp.status).toBe(201);
+    const aprob = await t.http
+      .post(`/api/v1/dispatches/${dsp.body.id}/aprobar`)
+      .set('Authorization', `Bearer ${generadorToken}`);
+    expect(aprob.status).toBe(201);
+    const caja = await t.http
+      .post(`/api/v1/dispatches/${dsp.body.id}/boxes`)
+      .set('Authorization', `Bearer ${operadorToken}`);
+    expect(caja.status).toBe(201);
+
+    // El escáner lee el barcode: resuelve PCK-BC (dueño del barcode), no
+    // PCK-OE (que lo tiene como OE)
+    const scan = await t.http
+      .post(`/api/v1/dispatches/${dsp.body.id}/boxes/${caja.body.id}/scan`)
+      .set('Authorization', `Bearer ${operadorToken}`)
+      .send({ codigo: '51760-2E000', cantidad: 2 });
+    expect(scan.status).toBe(201);
+    expect(scan.body.item.codigo).toBe('PCK-BC');
+    expect(scan.body.pendienteRestante).toBe(0);
+
+    // Quedó empacado el producto correcto: un nuevo escaneo no tiene pendientes
+    const otraVez = await t.http
+      .post(`/api/v1/dispatches/${dsp.body.id}/boxes/${caja.body.id}/scan`)
+      .set('Authorization', `Bearer ${operadorToken}`)
+      .send({ codigo: '51760-2E000', cantidad: 1 });
+    expect(otraVez.status).toBe(400);
+    expect(otraVez.body.message).toContain('pendientes por empacar');
+
+    // Sin barcode registrado con ese texto, el cruce general sigue
+    // funcionando (código propio → OE → cruzadas)
+    const porCodigo = await t.http
+      .post(`/api/v1/dispatches/${dsp.body.id}/boxes/${caja.body.id}/scan`)
+      .set('Authorization', `Bearer ${operadorToken}`)
+      .send({ codigo: 'PCK-REF', cantidad: 1 });
+    expect(porCodigo.status).toBe(201);
+    expect(porCodigo.body.item.codigo).toBe('PCK-REF');
+  });
 });

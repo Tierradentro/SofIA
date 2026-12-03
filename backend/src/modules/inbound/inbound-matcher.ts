@@ -52,6 +52,23 @@ export class InboundMatcher {
   }
 
   /**
+   * I83 (empaque): cruce SOLO por código de barras. Al escanear durante el
+   * packing, un barcode registrado identifica a SU producto aunque el mismo
+   * texto sea el código OE o la referencia cruzada de otro producto del
+   * catálogo — caso real: «51760-2E000» es el OE de CBKH-27 y el barcode de
+   * YBH-25; el cruce general traía CBKH-27 por OE y, como no estaba en el
+   * pedido, el empaque se bloqueaba.
+   */
+  matchPorBarcode(referencia: string): MatchResult {
+    const ref = referencia.trim().toUpperCase();
+    if (!ref) return { producto: null, criterio: null };
+    const productId = this.barcodeToProductId.get(ref);
+    if (!productId) return { producto: null, criterio: null };
+    const prod = this.productos.find((p) => p.id === productId) ?? null;
+    return prod ? { producto: prod, criterio: 'BARCODE' } : { producto: null, criterio: null };
+  }
+
+  /**
    * I39: cruce por descripción para documentos SIN columna de referencia
    * (facturas de compra extranjera de proveedores como Magneti Marelli).
    * Normaliza (mayúsculas, sin tildes, espacios colapsados) y exige

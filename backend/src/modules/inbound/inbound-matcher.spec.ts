@@ -41,6 +41,29 @@ describe('InboundMatcher', () => {
     expect(r.criterio).toBe('BARCODE');
   });
 
+  it('I83: matchPorBarcode cruza SOLO por barcode aunque el texto sea el OE de otro producto', () => {
+    // Caso real del packing: «51760-2E000» es el OE de CBKH-27 y el barcode
+    // de YBH-25 — el escáner debe traer YBH-25, no el primero por OE.
+    const colision = new InboundMatcher(
+      [
+        prod({ id: 'cbkh', codigo: 'CBKH-27', codigoOE: '51760-2E000', refCruzada1: null, refCruzada2: null }),
+        prod({ id: 'ybh', codigo: 'YBH-25', codigoOE: null, refCruzada1: null, refCruzada2: null }),
+      ],
+      new Map([['51760-2E000', 'ybh']]),
+    );
+    const r = colision.matchPorBarcode('51760-2e000');
+    expect(r.producto?.id).toBe('ybh');
+    expect(r.criterio).toBe('BARCODE');
+  });
+
+  it('I83: matchPorBarcode no cruza por código, OE ni referencias cruzadas', () => {
+    expect(matcher.matchPorBarcode('FIL-001').producto).toBeNull();
+    expect(matcher.matchPorBarcode('OE-999').producto).toBeNull();
+    expect(matcher.matchPorBarcode('RC1-50').producto).toBeNull();
+    expect(matcher.matchPorBarcode('NO-EXISTE').producto).toBeNull();
+    expect(matcher.matchPorBarcode('   ').producto).toBeNull();
+  });
+
   it('referencia desconocida no matchea (producto nuevo)', () => {
     const r = matcher.match('NO-EXISTE');
     expect(r.producto).toBeNull();
