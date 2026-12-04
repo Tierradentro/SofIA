@@ -479,6 +479,52 @@ describe('Pedidos y alistamiento (e2e)', () => {
       .set('Authorization', `Bearer ${generadorToken}`);
     expect(sigueAlistado.body.estado).toBe('ALISTADO');
 
+    // I84: el pedido queda amarrado al documento OCR con diferencias y el
+    // reintento usa EL MISMO documento corregido — no hace falta resubir
+    expect(conDif.body.ocrDocumentId).toBe(ocr.body.id);
+    expect(sigueAlistado.body.facturaOcrDocumentId).toBe(ocr.body.id);
+
+    // El listado de facturas OCR pendientes la ofrece marcada
+    const pendientes = await t.http
+      .get(`/api/v1/orders/${malo.body.id}/facturas-ocr`)
+      .set('Authorization', `Bearer ${generadorToken}`);
+    expect(pendientes.status).toBe(200);
+    const enLista = pendientes.body.find((f: any) => f.id === ocr.body.id);
+    expect(enLista).toBeTruthy();
+    expect(enLista.esLaDelPedido).toBe(true);
+
+    // Se corrige la extracción en el módulo OCR (quitar el ítem extra
+    // ORD-002, como el «FOX ×8» fantasma de la FECV 3645) y el reintento
+    // con el MISMO documento ya aprueba
+    const doc = await t.http
+      .get(`/api/v1/ocr/documents/${ocr.body.id}`)
+      .set('Authorization', `Bearer ${generadorToken}`);
+    const corregidos = {
+      ...doc.body.datosExtraidos,
+      items: doc.body.datosExtraidos.items.filter((i: any) => i.referencia === 'ORD-001'),
+    };
+    corregidos.items[0].cantidad = 2; // como el pedido (ORD-001 ×2)
+    const patch = await t.http
+      .patch(`/api/v1/ocr/documents/${ocr.body.id}`)
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ datosExtraidos: corregidos });
+    expect(patch.status).toBe(200);
+    const reintento = await t.http
+      .post(`/api/v1/orders/${malo.body.id}/invoice`)
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .send({ ocrDocumentId: ocr.body.id });
+    expect(reintento.status).toBe(201);
+    expect(reintento.body.estado).toBe('APROBADO');
+
+    // Otro documento para el pedido que SÍ coincide con la factura
+    // (la corrección del primero —solo ORD-001— ya no sirve para este)
+    const ocr2 = await t.http
+      .post('/api/v1/ocr/documents')
+      .set('Authorization', `Bearer ${generadorToken}`)
+      .field('tipoDocumento', 'FACTURA_VENTA')
+      .attach('file', PNG_FACTURA, { filename: 'fv.png', contentType: 'image/png' });
+    expect(ocr2.status).toBe(201);
+
     // Pedido que SÍ coincide con la factura
     const bueno = await crearPedido([
       { referencia: 'ORD-001', cantidad: 3 },
@@ -491,7 +537,7 @@ describe('Pedidos y alistamiento (e2e)', () => {
     const aprob = await t.http
       .post(`/api/v1/orders/${bueno.body.id}/invoice`)
       .set('Authorization', `Bearer ${generadorToken}`)
-      .send({ ocrDocumentId: ocr.body.id });
+      .send({ ocrDocumentId: ocr2.body.id });
     expect(aprob.status).toBe(201);
     expect(aprob.body.estado).toBe('APROBADO');
     expect(aprob.body.numeroFactura).toBe('FV-2026-0007');

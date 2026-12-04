@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { api, obtenerSesion, Sesion, mensajeError } from '@/lib/api';
 import { AppShell } from '@/components/app-shell';
 import { EncabezadoPagina, LimiteLista, PaginadorLista, SelectorLimiteLista, totalPaginasLista } from '@/components/ui';
@@ -107,7 +107,17 @@ const CAMPOS_CABECERA: { clave: keyof Omit<DatosExtraidos, 'items'>; etiqueta: s
  * manualmente si aplica → confirmar. Temporales eliminables tras confirmar.
  */
 export default function OcrPage() {
+  return (
+    // I84: useSearchParams exige Suspense en el prerender de Next
+    <Suspense fallback={null}>
+      <OcrPageContenido />
+    </Suspense>
+  );
+}
+
+function OcrPageContenido() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [sesion, setSesion] = useState<Sesion | null>(null);
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [tipo, setTipo] = useState<(typeof TIPOS)[number]>('FACTURA_IMPORTACION');
@@ -139,6 +149,12 @@ export default function OcrPage() {
       }
     });
     cargarHistorial();
+    // I84: «Corregir en el módulo OCR» desde el pedido abre el documento
+    // directo (/ocr?doc=<id>) — la corrección queda en ESE documento y el
+    // pedido la toma al reintentar la aprobación.
+    const docId = searchParams.get('doc');
+    if (docId) abrir(docId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
   async function cargarHistorial(limiteElegido: LimiteLista = limite, paginaElegida: number = pagina) {
@@ -205,7 +221,11 @@ export default function OcrPage() {
     setCargando(false);
     if (status === 200) {
       setDoc(body);
-      setMensaje('Correcciones guardadas.');
+      setMensaje(
+        searchParams.get('doc')
+          ? 'Correcciones guardadas. Vuelva al pedido y use «Reintentar con la factura corregida» para continuar la aprobación.'
+          : 'Correcciones guardadas.',
+      );
     } else {
       setError(mensajeError(body, 'No se pudo guardar'));
     }

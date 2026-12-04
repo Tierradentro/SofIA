@@ -798,6 +798,13 @@ export class OcrFieldParser {
     // I39: ítem "solo descripción" en texto plano (Tesseract colapsa las
     // columnas a un solo espacio)
     if (!m) return this.parseLineaSinRef(linea);
+    // I84: una línea puede terminar en número suelto sin ser ítem —
+    // "… 1.6 8" donde el 8 abre "8 VALVULAS" en la línea siguiente. La rama
+    // plana tomaba la primera palabra ("FOX") como referencia y el 8 como
+    // cantidad, creando un ítem fantasma (EXTRA_EN_FACTURA en FECV 3645).
+    // Una referencia de una sola palabra SIN dígitos no existe en el
+    // catálogo (todas tienen números: "REF-1001", "38238", "TC-784-15").
+    if (m[1] && !/\d/.test(m[1])) return this.parseLineaSinRef(linea);
     const unidad = m[4] && UNIDADES.includes(m[4].toUpperCase()) ? m[4].toUpperCase() : m[4] ? null : 'UND';
     if (m[4] && unidad === null) {
       // La palabra final no es unidad conocida: la tratamos como parte de la descripción con cantidad ambigua → descartar

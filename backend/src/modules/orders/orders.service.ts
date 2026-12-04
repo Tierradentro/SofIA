@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import * as XLSX from 'xlsx';
 import { Order, OrderStatus } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
@@ -26,7 +26,7 @@ import {
 import { Product } from '../products/entities/product.entity';
 import { ProductBarcode } from '../products/entities/product-barcode.entity';
 import { ProductsService } from '../products/products.service';
-import { OcrDocument } from '../ocr/entities/ocr-document.entity';
+import { OcrDocument, OcrDocumentStatus } from '../ocr/entities/ocr-document.entity';
 import { ClientAddress } from '../clients/entities/client-address.entity';
 import { Client } from '../clients/entities/client.entity';
 import { Comercial } from '../comerciales/entities/comercial.entity';
@@ -852,13 +852,20 @@ export class OrdersService {
     );
     const diferencias = compararFacturaConPedido(itemsPedido, itemsFactura);
     if (diferencias.length) {
-      // M08: con diferencias muestra el error y no deja cambiar de estado
+      // M08: con diferencias muestra el error y no deja cambiar de estado.
+      // I84: el pedido queda amarrado a ESE documento OCR: se corrige en el
+      // módulo OCR (PATCH /ocr/documents/:id) y se reintenta la aprobación
+      // con el MISMO documento — sin volver a subir el archivo (la respuesta
+      // incluye ocrDocumentId para ese reintento).
+      order.facturaOcrDocumentId = ocrDocumentId;
+      await this.orders.save(order);
       throw new BadRequestException({
         statusCode: 400,
         code: 'FACTURA_CON_DIFERENCIAS',
         message:
           'La factura de venta tiene diferencias contra el pedido; no se puede aprobar',
         diferencias,
+        ocrDocumentId,
       });
     }
 
@@ -882,6 +889,46 @@ export class OrdersService {
       },
     });
     return this.getDetalle(id);
+  }
+
+  // ---------------------------------------------------------------
+  // I84: facturas OCR pendientes de corrección (continuidad del ciclo)
+  // ---------------------------------------------------------------
+
+  /**
+   * Documentos OCR de tipo FACTURA_VENTA en estado Creado de la empresa del
+   * pedido — los que ya se procesaron (y pueden haberse corregido a mano en
+   * el módulo OCR) y sirven para aprobar sin volver a subir el archivo.
+   * El primero de la lista es el que ya está amarrado al pedido, si hay.
+   */
+  async facturasOcrPendientes(id: string) {
+    const order = await this.findOne(id);
+    const docs = await this.dataSource.getRepository(OcrDocument).find({
+      where: [
+        {
+          tipoDocumento: DocumentType.FACTURA_VENTA,
+          estado: OcrDocumentStatus.CREADO,
+          empresaId: order.empresaId,
+        },
+        {
+          tipoDocumento: DocumentType.FACTURA_VENTA,
+          estado: OcrDocumentStatus.CREADO,
+          empresaId: IsNull(),
+        },
+      ],
+      relations: { document: true },
+      order: { createdAt: 'DESC' },
+      take: 50,
+    });
+    return docs.map((d) => ({
+      id: d.id,
+      nombreOriginal: (d as any).document?.nombreOriginal ?? null,
+      numeroFactura: (d.datosExtraidos as any)?.numeroFactura ?? null,
+      cliente: (d.datosExtraidos as any)?.cliente ?? null,
+      total: (d.datosExtraidos as any)?.total ?? null,
+      createdAt: d.createdAt,
+      esLaDelPedido: order.facturaOcrDocumentId === d.id,
+    }));
   }
 
   // ---------------------------------------------------------------

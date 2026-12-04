@@ -52,6 +52,8 @@ interface Pedido {
   comercialId: string | null;
   notas: string | null;
   numeroFactura: string | null;
+  /** I84: documento OCR de la factura amarrada al pedido (HU-032/I69). */
+  facturaOcrDocumentId?: string | null;
   motivoCancelacion?: string | null;
   estado: 'ABIERTO' | 'ALISTADO' | 'APROBADO' | 'PENDIENTE_CORRECCION' | 'CANCELADO' | 'DESPACHADO';
   createdAt: string;
@@ -129,6 +131,12 @@ function PedidosContenido() {
 
   // Factura / corrección
   const [archivoFactura, setArchivoFactura] = useState<File | null>(null);
+  // I84: continuidad del ciclo OCR — factura ya procesada amarrada al pedido
+  // (se corrige en el módulo OCR y se reintenta la aprobación con ella)
+  const [facturaPendienteId, setFacturaPendienteId] = useState('');
+  const [facturasOcr, setFacturasOcr] = useState<
+    { id: string; nombreOriginal: string | null; numeroFactura: string | null; cliente: string | null; total: number | null; esLaDelPedido: boolean }[]
+  >([]);
   const [editando, setEditando] = useState(false);
 
   // I61: ajuste de precios por el Administrador (en cualquier estado)
@@ -259,6 +267,14 @@ function PedidosContenido() {
       setPreciosEdit({});
       setConfirmandoReporte(false);
       setAjustePreview(null);
+      // I84: factura OCR amarrada al pedido (quedó con diferencias y se
+      // corrigió/se corregirá en el módulo OCR)
+      setFacturaPendienteId(body.facturaOcrDocumentId ?? '');
+      if (body.facturaOcrDocumentId || body.estado === 'ALISTADO') {
+        cargarFacturasOcr(id);
+      } else {
+        setFacturasOcr([]);
+      }
       setArchivoAjuste(null);
       setMensaje('');
       setError('');
@@ -444,13 +460,33 @@ function PedidosContenido() {
     setError('');
     try {
       const ocrId = await uploadOcr('FACTURA_VENTA', archivoFactura);
+      await aprobarConFactura(ocrId);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setCargando(false);
+    }
+  }
+
+  /**
+   * I84: valida la factura contra el pedido y aprueba. Si hay diferencias, el
+   * pedido queda amarrado a ese documento OCR: se corrige en el módulo OCR
+   * (Procesamiento de documentos) y se reintenta con el MISMO documento — el
+   * cambio ya se toma y el proceso continúa donde quedó el error.
+   */
+  async function aprobarConFactura(ocrDocumentId: string) {
+    if (!pedido) return;
+    setCargando(true);
+    setError('');
+    try {
       const { status, body } = await api(`/orders/${pedido.id}/invoice`, {
         method: 'POST',
-        body: JSON.stringify({ ocrDocumentId: ocrId }),
+        body: JSON.stringify({ ocrDocumentId }),
       });
       if (status === 201) {
         setMensaje('Factura validada: pedido Aprobado, listo para despacho.');
         setArchivoFactura(null);
+        setFacturaPendienteId('');
         abrir(pedido.id);
         cargarLista();
       } else if (body.code === 'FACTURA_CON_DIFERENCIAS') {
@@ -458,6 +494,9 @@ function PedidosContenido() {
           .map((d: any) => `${d.codigo}: pedida ${d.cantidadPedida}, facturada ${d.cantidadFacturada} (${d.tipo})`)
           .join(' · ');
         setError(`La factura tiene diferencias y no se puede aprobar: ${detalle}`);
+        // El pedido ya quedó amarrado a este documento: refrescar para
+        // mostrar la tarjeta «factura pendiente de corrección»
+        abrir(pedido.id);
       } else {
         setError(mensajeError(body, 'Error al cargar la factura'));
       }
@@ -466,6 +505,12 @@ function PedidosContenido() {
     } finally {
       setCargando(false);
     }
+  }
+
+  /** I84: facturas OCR ya procesadas de la empresa (para reintentar). */
+  async function cargarFacturasOcr(pedidoId: string) {
+    const { status, body } = await api<any[]>(`/orders/${pedidoId}/facturas-ocr`);
+    if (status === 200) setFacturasOcr(body);
   }
 
   /** I69: sube la factura corregida y muestra la revisión del ajuste. */
@@ -1154,12 +1199,72 @@ function PedidosContenido() {
             {esGenerador && pedido.estado === 'ALISTADO' && (
               <div className="mt-4 rounded bg-slate-50 p-3">
                 <p className="mb-2 text-sm font-medium">Cargar factura de venta para aprobar</p>
+                {/* I84: factura ya procesada que quedó con diferencias — se
+                    corrige en el módulo OCR y se reintenta con ELLA (el cambio
+                    se toma; no hay que volver a subir el archivo) */}
+                {facturaPendienteId && (
+                  <div className="mb-3 rounded border border-amber-300 bg-amber-50 p-3">
+                    <p className="text-sm">
+                      Hay una factura procesada con diferencias. Puede{' '}
+                      <a
+                        href={`/ocr?doc=${facturaPendienteId}`}
+                        className="font-medium text-sofia-700 hover:underline"
+                      >
+                        corregirla en el módulo OCR
+                      </a>{' '}
+                      y reintentar aquí mismo:
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => aprobarConFactura(facturaPendienteId)}
+                        disabled={cargando}
+                        className="rounded bg-green-600 px-3 py-1.5 text-sm text-white hover:bg-green-700 disabled:opacity-50"
+                      >
+                        Reintentar con la factura corregida
+                      </button>
+                      <span className="text-xs text-slate-500">o cargue otra factura abajo</span>
+                    </div>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-3">
                   <input type="file" accept=".pdf,.png,.jpg,.jpeg,.tiff" onChange={(e) => setArchivoFactura(e.target.files?.[0] ?? null)} className="text-sm" />
                   <button onClick={cargarFactura} disabled={cargando || !archivoFactura} className="rounded bg-green-600 px-4 py-2 text-white hover:bg-green-700 disabled:opacity-50">
                     Validar factura y aprobar
                   </button>
                 </div>
+                {/* I84: facturas OCR ya procesadas de la empresa, por si la
+                    correcta ya está subida (no hace falta repetir el OCR) */}
+                {facturasOcr.length > 0 && (
+                  <div className="mt-3">
+                    <p className="mb-1 text-xs font-medium text-slate-500">
+                      Facturas ya procesadas (puede corregirlas en el módulo OCR y usarlas aquí):
+                    </p>
+                    <ul className="space-y-1">
+                      {facturasOcr.map((f) => (
+                        <li key={f.id} className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-medium">{f.nombreOriginal ?? 'Documento'}</span>
+                          {f.numeroFactura && <span className="text-slate-500">· {f.numeroFactura}</span>}
+                          {f.cliente && <span className="text-slate-500">· {f.cliente}</span>}
+                          {f.esLaDelPedido && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-700">
+                              La del pedido (con diferencias)
+                            </span>
+                          )}
+                          <a href={`/ocr?doc=${f.id}`} className="text-sofia-700 hover:underline">
+                            Corregir
+                          </a>
+                          <button
+                            onClick={() => aprobarConFactura(f.id)}
+                            disabled={cargando}
+                            className="text-green-700 hover:underline disabled:opacity-50"
+                          >
+                            Usar esta factura
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
 

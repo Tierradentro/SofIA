@@ -655,4 +655,27 @@ describe('OcrFieldParser', () => {
       ),
     ).toBe(false);
   });
+
+  it('I84: la continuación que termina en número suelto no crea un ítem fantasma (FECV 3645)', () => {
+    // "FOX CROSS FOX POLO 1.6 8" continúa la descripción del ítem TC-784-15;
+    // el 8 abre "8 VALVULAS" en la línea siguiente — no es una cantidad y
+    // "FOX" no es una referencia. Antes salía un ítem FOX ×8 que bloqueaba
+    // la aprobación del pedido como EXTRA_EN_FACTURA.
+    const texto = [
+      'Factura Electrónica De Venta No FECV No. 3645',
+      'Item     Código                    Descripción        Cantidad U Medida Valor Unitario IVA                  Valor IVA      Total',
+      '4       TC-784-15       EMPAQUE CULATA EN ASBESTO        6       Und.          22.000 19%                       3.553         132.000',
+      '                        FOX CROSS FOX POLO 1.6 8',
+      '                        VALVULAS ILLINOIS',
+      '5       1J0959455S      MOTOVENTILADOR PRINCIPAL         2       Und.        145.000 19%                       23.418         290.000',
+      '                        JETTA 1.8 TURBO ARCHER',
+    ].join('\n');
+    const r = new OcrFieldParser().parse(texto, DocumentType.FACTURA_VENTA);
+    expect(r.items).toHaveLength(2);
+    const emp = r.items.find((i) => i.referencia === 'TC-784-15');
+    expect(emp).toMatchObject({ cantidad: 6, valorUnitario: 22000 });
+    expect(emp?.descripcion).toContain('FOX CROSS FOX POLO');
+    expect(emp?.descripcion).toContain('8 VALVULAS ILLINOIS');
+    expect(r.items.some((i) => i.referencia === 'FOX')).toBe(false);
+  });
 });

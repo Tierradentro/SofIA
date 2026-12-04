@@ -207,6 +207,17 @@ export class OrdersController {
   }
 
   /**
+   * I84: facturas OCR ya procesadas (estado Creado) de la empresa del
+   * pedido — para reintentar la aprobación con el documento corregido en el
+   * módulo OCR sin volver a subir el archivo.
+   */
+  @Get(':id/facturas-ocr')
+  @Roles(Role.GENERADOR, Role.ADMINISTRADOR)
+  facturasOcr(@Param('id', ParseUUIDPipe) id: string) {
+    return this.orders.facturasOcrPendientes(id);
+  }
+
+  /**
    * I69: revisión del ajuste contra la factura corregida (pedido Aprobado o
    * Despachado). Muestra los cambios por ítem sin aplicar nada.
    */
